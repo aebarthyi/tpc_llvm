@@ -430,6 +430,27 @@ static bool isIncrement(const unsigned Opcode) {
   return Opcode == TPC::ADDssp || Opcode == TPC::ADDsip;
 }
 
+// If Reg is Phi plus a constant, through a chain of ADDsip in loop L, return
+// the constant.
+static std::optional<int64_t> offsetFromPhi(Register Reg, const MachineInstr &Phi,
+                                            const MachineLoop &L,
+                                            const MachineRegisterInfo &MRI) {
+  int64_t Offset = 0;
+  while (Reg.isVirtual()) {
+    const MachineInstr *Def = MRI.getVRegDef(Reg);
+    if (!Def || !L.contains(Def))
+      return std::nullopt;
+    if (Def == &Phi)
+      return Offset;
+    if (Def->getOpcode() != TPC::ADDsip || !Def->getOperand(1).isReg() ||
+        !Def->getOperand(2).isImm())
+      return std::nullopt;
+    Offset += Def->getOperand(2).getImm();
+    Reg = Def->getOperand(1).getReg();
+  }
+  return std::nullopt;
+}
+
 // Loop patterns parsed by hwloop pass
 enum class HWLoopPattern {
   // Loops with comparator on increment result:
@@ -586,6 +607,9 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   // Locate machine instructions and operands responsible for iteration
   MachineInstr *StepInstr = nullptr;  // ADD instruction for loop step
   int64_t StepImmInc = 0;  // Increment for loop step immediate value
+  // Added to the boundary when the compare reads the phi plus a constant
+  // other than the step.
+  std::optional<int64_t> BoundaryShift;
   MachineInstr *Phi = nullptr;
   HWLoopPattern Pattern;
   if (isIncrement(CmpUseDef->getOpcode())) {
@@ -646,8 +670,48 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
                            return MUse.isIdenticalTo(*Iterator);
                          });
     if (!IVinPhi) {
-      LLVM_DEBUG(dbgs() << "Failed to make hw loop: ind var is not in phi\n");
-      return std::nullopt;
+      // LSR folds a counter that only counts (the run-time unroller's niter)
+      // into another induction variable of the loop, and then compares an
+      // earlier value of that variable than the one the phi gets back:
+      //   %i = PHI %start, %next;  %i3 = ADD %i, 3;  %next = ADD %i, 4
+      //   CMP_EQ %i3, %n
+      // %i3 == %n is %next == %n + 1, so the loop converts as one comparing
+      // %next, its boundary moved by the difference. For (in)equality moving
+      // both sides by a constant gives the same answer also when the values
+      // wrap; a relational compare (the unrolled `i + 192 < 20416` of a loop
+      // stepping by 256) is moved only with a constant boundary that stays
+      // between 0 and INT32_MAX, where signed and unsigned agree.
+      const TPCII::CmpMode Mode = getCmpMode(Condition->getOpcode());
+      const bool Equality = Mode == TPCII::LoopEQ || Mode == TPCII::LoopNE;
+      const std::optional<LoopEIPhiInputs> In = GetLoopEIPhiInputs(*Phi, *L);
+      std::optional<int64_t> K, S;
+      MachineInstr *NextDef = nullptr;
+      if ((Equality || Boundary->isImm()) && In &&
+          In->Internal.MBBOp->getMBB() == Latch &&
+          In->Internal.ValOp->isReg()) {
+        K = offsetFromPhi(Iterator->getReg(), *Phi, *L, *MRI);
+        S = offsetFromPhi(In->Internal.ValOp->getReg(), *Phi, *L, *MRI);
+        NextDef = MRI->getVRegDef(In->Internal.ValOp->getReg());
+      }
+      auto BoundaryFits = [&](int64_t Shift) {
+        if (!Boundary->isImm())
+          return true;
+        const int64_t B = Boundary->getImm();
+        if (Equality)
+          return isIntN(32, B + Shift);
+        return B >= 0 && B + Shift >= 0 && isIntN(32, B) &&
+               isIntN(32, B + Shift);
+      };
+      if (!K || !S || *S == 0 || !NextDef || NextDef == Phi ||
+          !BoundaryFits(*S - *K)) {
+        LLVM_DEBUG(dbgs() << "Failed to make hw loop: ind var is not in phi\n");
+        return std::nullopt;
+      }
+      StepInstr = NextDef;
+      StepImmInc = *S - StepInstr->getOperand(2).getImm();
+      BoundaryShift = *S - *K;
+      LLVM_DEBUG(dbgs() << "Compare on the phi + " << *K << ", step " << *S
+                        << ": boundary moves by " << *BoundaryShift << "\n");
     }
   } else if (CmpUseDef->isPHI()) {
     // Likely a PreIncrement pattern
@@ -756,7 +820,7 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
 
   Lv.BoundarySel = Boundary->isImm();
   if (Lv.BoundarySel) {
-    Lv.Boundary.ImmVal = Boundary->getImm();
+    Lv.Boundary.ImmVal = Boundary->getImm() + BoundaryShift.value_or(0);
   } else {
     Lv.Boundary.Reg = Boundary->getReg();
   }
@@ -811,6 +875,25 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
       return std::nullopt;
     }
     Lv.Boundary.ImmVal = FixedBoundaryImmVal;
+  }
+
+  // A boundary register moves by an ADD after its definition, which is
+  // outside the loop and so before it.
+  if (BoundaryShift && *BoundaryShift && !Lv.BoundarySel) {
+    MachineInstr *Def = MRI->getVRegDef(Lv.Boundary.Reg);
+    MachineBasicBlock &MBB = *Def->getParent();
+    MachineBasicBlock::iterator Pos =
+        Def->isPHI() ? MBB.getFirstNonPHI() : std::next(Def->getIterator());
+    Register Shifted = MRI->createVirtualRegister(&TPC::SRFRegClass);
+    BuildMI(MBB, Pos, DebugLoc(), TII->get(TPC::ADDsip), Shifted)
+        .addReg(Lv.Boundary.Reg)
+        .addImm(*BoundaryShift)
+        .addImm(TPCII::OpType::INT32)
+        .addImm(0)
+        .addReg(Shifted, RegState::Undef)
+        .addReg(TPC::SPRF_TRUE)
+        .addImm(0);
+    Lv.Boundary.Reg = Shifted;
   }
 
   LLVM_DEBUG(dbgs() << "Return LV\n");
