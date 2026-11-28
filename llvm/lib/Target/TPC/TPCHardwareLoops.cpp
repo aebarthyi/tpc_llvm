@@ -304,6 +304,7 @@ class TPCHardwareLoops : public MachineFunctionPass {
   std::map<MachineLoop*, LoopStats> LoopOrder;
   std::map<unsigned, SmallVector<LoopStats, 4>> RegToLoop;
   SmallVector<MachineBasicBlock *, 8> RemoveList;
+  bool ExitBlockAdded = false;
 
 public:
   static char ID;
@@ -327,6 +328,7 @@ public:
 
 private:
   bool checkLayout(MachineLoop *L);
+  bool addFallThroughExit(MachineLoop *L);
   TPCII::CmpMode  getCmpMode(unsigned Opcode) const;
   TPCII::CmpMode  invertCond(TPCII::CmpMode mode) const;
   TPCII::CmpMode  swapCond(TPCII::CmpMode mode) const;
@@ -475,6 +477,49 @@ enum class HWLoopPattern {
   //   JMPR <header_block>, <loop_pred>
   PreIncrement
 };
+
+// A LOOP ends by running the instruction after its body, so checkLayout wants
+// the exit block right after the latch. A latch that leaves by a jump of its
+// own (JMPR to the loop, then JMPR_u to the exit) to an exit placed elsewhere
+// gets a block of its own after it instead, holding that jump: the same jump
+// runs once when the loop ends, as before.
+bool TPCHardwareLoops::addFallThroughExit(MachineLoop *L) {
+  MachineBasicBlock *Latch = L->getLoopLatch();
+  MachineBasicBlock *Exit = L->getExitBlock();
+  if (!Latch || !Exit || Latch->isLayoutSuccessor(Exit) ||
+      !L->isLoopExiting(Latch))
+    return false;
+  MachineBasicBlock::iterator Jmp = Latch->getLastNonDebugInstr();
+  if (Jmp == Latch->end() || Jmp->getOpcode() != TPC::JMPR_u ||
+      !Jmp->getOperand(0).isMBB() || Jmp->getOperand(0).getMBB() != Exit ||
+      Jmp == Latch->begin())
+    return false;
+  MachineBasicBlock::iterator Back = std::prev(Jmp);
+  if (Back->getOpcode() != TPC::JMPR || !Back->getOperand(0).isMBB() ||
+      !L->contains(Back->getOperand(0).getMBB()))
+    return false;
+
+  MachineFunction *MF = Latch->getParent();
+  MachineBasicBlock *NewExit = MF->CreateMachineBasicBlock();
+  MF->insert(std::next(Latch->getIterator()), NewExit);
+  NewExit->splice(NewExit->end(), Latch, Jmp);
+  Latch->replaceSuccessor(Exit, NewExit);
+  NewExit->addSuccessor(Exit);
+  Exit->replacePhiUsesWith(Latch, NewExit);
+
+  // The new block is in every loop holding both ends of the edge.
+  MachineLoop *Outer = L->getParentLoop();
+  while (Outer && !Outer->contains(Exit))
+    Outer = Outer->getParentLoop();
+  if (Outer)
+    Outer->addBasicBlockToLoop(NewExit, *MLI);
+  MDT->addNewBlock(NewExit, Latch);
+  if (MDT->getNode(Exit)->getIDom()->getBlock() == Latch)
+    MDT->changeImmediateDominator(Exit, NewExit);
+  LLVM_DEBUG(dbgs() << "Moved the exit jump of " << printMBBReference(*Latch)
+                    << " to " << printMBBReference(*NewExit) << "\n");
+  return true;
+}
 
 std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   MachineBasicBlock *Header = L->getHeader();
@@ -1184,6 +1229,7 @@ bool TPCHardwareLoops::runOnMachineFunction(MachineFunction &MF) {
   LLVM_DEBUG(dbgs() << "********* TPC Hardware Loops *********\n");
   LLVM_DEBUG(MF.dump());
   bool Changed = false;
+  ExitBlockAdded = false;
 
   MLI = &getAnalysis<MachineLoopInfoWrapperPass>().getLI();
   MRI = &MF.getRegInfo();
@@ -1200,7 +1246,7 @@ bool TPCHardwareLoops::runOnMachineFunction(MachineFunction &MF) {
 
   // Fast return if no loop converted.
   if (!Changed)
-    return false;
+    return ExitBlockAdded;
 
   // Now set all counter registers
   for (auto &L : *MLI) {
@@ -1355,6 +1401,7 @@ bool TPCHardwareLoops::convertToHardwareLoop(MachineLoop *L,
   if (!isHWLoopTransformationAllowed(*L, *MLI, *TST))
     return Changed;
 
+  ExitBlockAdded |= addFallThroughExit(L);
   std::optional<LoopVars> Lv = calculateLoop(L);
   if (!Lv)
     return Changed;
