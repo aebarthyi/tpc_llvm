@@ -451,6 +451,28 @@ typedef enum _e_tnsr_dt_location {
 #ifndef TPC_SPECIAL_FUNCS_INCLUDED
 #define TPC_SPECIAL_FUNCS_INCLUDED
 
+#if defined(__greco_plus__)
+// set_lut_32/64/128/256(tensor): point the LUT base address of that LUT size
+// at the base address of a tensor, as Habana's compiler does: read the two
+// words of the tensor's base address from its descriptor, write them to the
+// LUT base register pair.
+static inline void __tpc_set_lut(const int tensor, const unsigned reg) {
+#if defined(__doron1__)
+  const unsigned desc = 0x1000U + tensor * 0x10U;  // thread-private part
+#else
+  const unsigned desc = c_tensors_base + tensor * c_tensor_desc_size;
+#endif
+  const unsigned lo = s_u32_ld_l(desc, SW_MMIO);
+  const unsigned hi = s_u32_ld_l(desc + 4, SW_MMIO);
+  s_u32_st_l(reg, lo, SW_MMIO);
+  s_u32_st_l(reg + 4, hi, SW_MMIO);
+}
+static inline void set_lut_32(const int tensor) { __tpc_set_lut(tensor, 0xCC0U); }
+static inline void set_lut_64(const int tensor) { __tpc_set_lut(tensor, 0xCC8U); }
+static inline void set_lut_128(const int tensor) { __tpc_set_lut(tensor, 0xCD0U); }
+static inline void set_lut_256(const int tensor) { __tpc_set_lut(tensor, 0xCD8U); }
+#endif
+
 ////////////////////////////////// COMMON FP32 MACROS ////////////////////////////////////
 
 #if defined(__gaudi__) || defined(__gaudib__) || defined(__greco__) || defined(__gaudi2__) || defined(__doron1__)
