@@ -378,10 +378,19 @@ void ValueReplacer::replace(Value *Old, Value *New) {
     PHINode *NewPHI = Info.NewPHI;
     assert(NewPHI);
     for (unsigned I = 0; I < OldPHI->getNumIncomingValues(); ++I) {
-      if (Info.NewArguments[I])
-        NewPHI->addIncoming(Info.NewArguments[I], OldPHI->getIncomingBlock(I));
-      else
-        NewPHI->addIncoming(OldPHI->getIncomingValue(I), OldPHI->getIncomingBlock(I));
+      BasicBlock *IncomingBB = OldPHI->getIncomingBlock(I);
+      Value *Incoming = Info.NewArguments[I];
+      if (!Incoming) {
+        // The value does not come from Old, e.g. a pointer into another alloca
+        // (SROA leaves a PHI of two slices of one array). Cast it to the new
+        // address space; replacing that value later removes the cast.
+        Incoming = OldPHI->getIncomingValue(I);
+        if (Incoming->getType() != NewPHI->getType()) {
+          IRBuilder<> Builder(IncomingBB->getTerminator());
+          Incoming = Builder.CreateAddrSpaceCast(Incoming, NewPHI->getType());
+        }
+      }
+      NewPHI->addIncoming(Incoming, IncomingBB);
     }
     OldPHI->eraseFromParent();
   }
