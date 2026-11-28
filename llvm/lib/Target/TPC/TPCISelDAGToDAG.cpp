@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "MCTargetDesc/InstructionDB.h"
 #include "MCTargetDesc/TPCMCTargetDesc.h"
 #include "TPC.h"
 #include "TPCTargetMachine.h"

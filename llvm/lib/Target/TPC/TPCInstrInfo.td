@@ -2476,7 +2476,15 @@ foreach type = [v256i1, v256i8, v128i16, v64i32, v64f32, v128bf16, v128f16, v256
 
 //------ LOOKUP ---------------------------------------------------------------
 
-// FIXME: Don't let to compile lookup(_c1/_c2) with LUT_PTR and IMM as $fid
+// With LUT_PTR (Gen3+) the hardware reads the function id from an SRF, so
+// those lookups use the register forms and an immediate id is moved to a
+// register first, as Habana's compiler does. The immediate forms take only
+// switches without LUT_PTR.
+def LkpImmFidSw : PatLeaf<(i32 imm), [{
+  return !Subtarget->hasGen3Plus() ||
+         !(cast<ConstantSDNode>(N)->getZExtValue() & TPCII::SW_LUT_PTR);
+}]>;
+
 def LOOKUP_1    : LoadInst_LOOKUP_GEN1<0b000110, VRF, "lookup      $sw $dest, $src, $fid, $pred">, Requires<[Gen1]>;
 def LOOKUP_2    : LoadInst_LOOKUP_GEN2<0b000110, VRF, "lookup      $sw $dest, $src, $fid, $pred">, Requires<[Gen2Plus]>;
 def LOOKUP_3    : LoadInst_LOOKUP_GEN3<0b000110, VRF, "lookup      $sw $dest, $src, $fid, $pred">, Requires<[Gen3Plus]>;
@@ -2491,7 +2499,7 @@ foreach T1 = [v256i8, v128i16, v64i32, v64f32, v128bf16, v128f16, v256f8_143, v2
     foreach T2 = [v256i8, v128i16, v64i32] in {
       def : Pat<(T1 (int_tpc_lookup T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_1 T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen1]>;
-      def : Pat<(T1 (int_tpc_lookup T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+      def : Pat<(T1 (int_tpc_lookup T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_2 T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen2Plus]>;
       def : Pat<(T1 (int_tpc_lookup T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_3 T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen3Plus]>;
@@ -2499,23 +2507,23 @@ foreach T1 = [v256i8, v128i16, v64i32, v64f32, v128bf16, v128f16, v256f8_143, v2
                 (T1 (LOOKUP_C0 T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen1]>;
       def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_c1c2 T2:$src, (i32 imm:$fid), (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
                 (DoubleVector<T1>.Type (LOOKUP_C1C2 T2:$src, (i32 imm:$fid), (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen1]>;
-      def : Pat<(T1 (int_tpc_lookup_1c T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+      def : Pat<(T1 (int_tpc_lookup_1c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[PriorDoron1]>;
       def : Pat<(T1 (int_tpc_lookup_1c T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[PriorDoron1]>;
-      def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_2c T2:$src, (i32 imm:$fid), (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
+      def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_2c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
                 (DoubleVector<T1>.Type (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[PriorDoron1]>;
       def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_2c T2:$src, i32:$src1, (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
                 (DoubleVector<T1>.Type (LOOKUP_2Cs T2:$src, i32:$src1, (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen3TillDoron1]>;
 
-      def : Pat<(T1 (int_tpc_lookup_1c T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+      def : Pat<(T1 (int_tpc_lookup_1c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpPart2Switch $sw),
                 (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))), i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
       def : Pat<(T1 (int_tpc_lookup_1c T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
                 (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpPart2Switch $sw),
                 (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))), i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
 
-      def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_2c T2:$src, (i32 imm:$fid), (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
+      def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_2c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
                 (DoubleVector<T1>.Type (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpPart2Switch $sw),
                 (DoubleVector<T1>.Type (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))), i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
       def : Pat<(DoubleVector<T1>.Type (int_tpc_lookup_2c T2:$src, i32:$src1, (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))),
