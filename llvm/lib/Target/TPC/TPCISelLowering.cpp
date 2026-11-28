@@ -1487,6 +1487,12 @@ SDValue TPCTargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
                         (EltSize == 16 && OpVectSize == 512);
     base_vector_size = 2048 / EltSize;
   }
+  // getNode folds a part select whose two arms are the same value (both
+  // operands built from one half, e.g. after unrolling) or whose condition is
+  // a constant, so a part may no longer be a SELECT.
+  auto LowerPart = [&](SDValue Part) {
+    return Part.getOpcode() == ISD::SELECT ? LowerSELECT(Part, DAG) : Part;
+  };
   if (is_double_vect) {
     EVT EltT = VT.getVectorElementType();
     EVT SubregType =
@@ -1517,8 +1523,8 @@ SDValue TPCTargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
         DAG.getNode(ISD::SELECT, DL, SubregType, cond2, Op1_2, Op2_2);
 
     SmallVector<SDValue, 2> SubVects;
-    SubVects.push_back(LowerSELECT(half1, DAG));
-    SubVects.push_back(LowerSELECT(half2, DAG));
+    SubVects.push_back(LowerPart(half1));
+    SubVects.push_back(LowerPart(half2));
     return createTuple(SubVects, DAG);
   } else if (is_quarter_vector) {
     EVT EltT = VT.getVectorElementType();
@@ -1561,14 +1567,14 @@ SDValue TPCTargetLowering::LowerSELECT(SDValue Op, SelectionDAG &DAG) const {
     SDValue q2 =
         DAG.getNode(ISD::SELECT, DL, SubregType, cond2, Op1_2, Op2_2);
 
-    SDValue q3 = DAG.getNode(ISD::SELECT, DL, SubregType, cond2, Op1_3, Op2_3);
-    SDValue q4 = DAG.getNode(ISD::SELECT, DL, SubregType, cond3, Op1_4, Op2_4);
+    SDValue q3 = DAG.getNode(ISD::SELECT, DL, SubregType, cond3, Op1_3, Op2_3);
+    SDValue q4 = DAG.getNode(ISD::SELECT, DL, SubregType, cond4, Op1_4, Op2_4);
 
     SmallVector<SDValue, 4> SubVects;
-    SubVects.push_back(LowerSELECT(q1, DAG));
-    SubVects.push_back(LowerSELECT(q2, DAG));
-    SubVects.push_back(LowerSELECT(q3, DAG));
-    SubVects.push_back(LowerSELECT(q4, DAG));
+    SubVects.push_back(LowerPart(q1));
+    SubVects.push_back(LowerPart(q2));
+    SubVects.push_back(LowerPart(q3));
+    SubVects.push_back(LowerPart(q4));
     return createTuple(SubVects, DAG);
   }
   // in remain usual vectors and scalars
