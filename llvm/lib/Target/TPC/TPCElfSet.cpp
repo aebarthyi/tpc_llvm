@@ -22,7 +22,6 @@
 #include "TPCSubtarget.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
-#include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -106,8 +105,7 @@ class TPCElfSpecSet : public MachineFunctionPass {
   int getLockUnlockIndex(int address);
   void setLockUnlockMember(t_LockUnlock SW, int idx);
   void getAnalysisUsage(AnalysisUsage &AU) const override {
-    AU.addRequired<MachineDominatorTreeWrapperPass>();
-    AU.addPreserved<MachineDominatorTreeWrapperPass>();
+    AU.setPreservesAll();
     MachineFunctionPass::getAnalysisUsage(AU);
   }
 
@@ -133,6 +131,36 @@ static void setTensorBits(bool (&Mask)[TPCNumTensors],
     Mask[Tensor.getImm()] = true;
   else
     std::fill(std::begin(Mask), std::end(Mask), true);
+}
+
+/// Marks \p Tensor in the scalarSt \p Mask if a st_g uses \p AddrReg later in
+/// the block of \p GenAddr, before another gen_addr writes it. This is Habana's
+/// rule: a st_g in another block does not count, even if the address comes
+/// from \p GenAddr, and other writes of the register (update_addr) keep the
+/// tensor. A bundle reads its operands before it writes, so a st_g in the
+/// gen_addr's own bundle uses the previous address.
+static void markStoresInBlock(const MachineInstr &GenAddr, Register AddrReg,
+                              const MachineOperand &Tensor,
+                              const TPCInstrInfo &TII,
+                              const TargetRegisterInfo *TRI,
+                              bool (&Mask)[TPCNumTensors]) {
+  const MachineBasicBlock &MBB = *GenAddr.getParent();
+  for (auto I = getBundleEnd(GenAddr.getIterator()), E = MBB.instr_end();
+       I != E;) {
+    const auto Next = getBundleEnd(I);
+    bool Overwritten = false;
+    for (auto J = I; J != Next; ++J) {
+      if (J->isBundle())
+        continue;
+      if (TPCII::is_st_g(J->getDesc()) && J->readsRegister(AddrReg, TRI))
+        setTensorBits(Mask, Tensor);
+      if (TII.isGenAddr(*J) && J->modifiesRegister(AddrReg, TRI))
+        Overwritten = true;
+    }
+    if (Overwritten)
+      return;
+    I = Next;
+  }
 }
 
 /// Whether the st_tnsr \p MI may write only part of a tensor element. This
@@ -175,9 +203,7 @@ static uint32_t computeKernelHash(const Module &M) {
 
 char TPCElfSpecSet::ID = 0;
 
-INITIALIZE_PASS_BEGIN(TPCElfSpecSet, PassName, PassDescription, false, false)
-INITIALIZE_PASS_DEPENDENCY(MachineDominatorTreeWrapperPass)
-INITIALIZE_PASS_END(TPCElfSpecSet, PassName, PassDescription, false, false)
+INITIALIZE_PASS(TPCElfSpecSet, PassName, PassDescription, false, false)
 
 FunctionPass *llvm::createTPCElfSpecSet() { return new TPCElfSpecSet(); }
 
@@ -252,40 +278,37 @@ void TPCElfSpecSet::searchInstruction(MachineFunction &Func) {
   const auto &STI = Func.getSubtarget<TPCSubtarget>();
   const auto TII = STI.getInstrInfo();
   const auto &MRI = Func.getRegInfo();
-  const auto &MDT = getAnalysis<MachineDominatorTreeWrapperPass>().getDomTree();
+  const auto *TRI = STI.getRegisterInfo();
 
   bool isGoya2 = STI.getFeatureBits()[TPC::FeatureGreco];
   for (auto &MBB : Func) {
-    std::vector<const MachineInstr *> DefInstrs;
-    MachineBasicBlock::const_instr_iterator MII = MBB.instr_begin();
-    for (++MII; MII != MBB.instr_end(); ++MII) {
+    for (auto MII = MBB.instr_begin(); MII != MBB.instr_end(); ++MII) {
       const MachineInstr &BMI = *MII;
+      if (BMI.isBundle())
+        continue;
       mapInputOutputTensor(BMI);
       detectMMIO(BMI);
       if (TPCII::isLookup(BMI.getDesc()) || TPCII::isLookupC(BMI.getDesc()))
         TPCMetadata.specialFunctionUsed = true;
 
       if (TII->isGenAddr(BMI)) {
-        const auto AddrOperand = BMI.getOperand(0);
-
-        const auto AddrReg = AddrOperand.getReg();
+        const Register AddrReg = BMI.getOperand(0).getReg();
         const MachineOperand &Tensor = BMI.getOperand(1);
-        // TODO: Ideally we should register data flow analysis, but,
-        // apparently ADRF reg is killed with LD use. So this along with
-        // dominator check should work.
-        for (const auto &MI : MRI.use_instructions(AddrReg)) {
-          if (!MDT.dominates(BMI.getParent(), MI.getParent()))
-            continue;
-          const bool IsLoad = TPCII::is_ld_g(MI.getDesc());
-          const bool IsStore = TPCII::is_st_g(MI.getDesc());
-          if (IsStore)
-            setTensorBits(TPCMetadata.scalarSt, Tensor);
-          if (Tensor.isImm() && (IsLoad || IsStore)) {
-            TPCMetadata.genAddrTensorMask[Tensor.getImm()] = true;
+        // As in Habana's compiler (fits all 805 kernels of the DSv4 and
+        // test_kernels corpora): genAddrTensorMask and scalarLd take every
+        // ld_g/st_g of the physical address register anywhere in the
+        // function, whichever gen_addr wrote the address it reads. scalarSt
+        // takes only the st_g in this block that store to this gen_addr's
+        // tensor.
+        if (Tensor.isImm())
+          for (const MachineInstr &MI : MRI.use_nodbg_instructions(AddrReg)) {
+            if (TPCII::is_ld_g(MI.getDesc()) || TPCII::is_st_g(MI.getDesc()))
+              TPCMetadata.genAddrTensorMask[Tensor.getImm()] = true;
             if (TII->isGlobalScalarLoad(MI))
               TPCMetadata.scalarLd[Tensor.getImm()] = true;
           }
-        }
+        markStoresInBlock(BMI, AddrReg, Tensor, *TII, TRI,
+                          TPCMetadata.scalarSt);
       }
 
       // The unlock lock feature is only relevant for goya2.

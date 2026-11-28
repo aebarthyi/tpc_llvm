@@ -9,6 +9,15 @@
 // RUN: %tpc_clang -O1 -c -x c -march=gaudi2 -DGLOBAL_REG %s -o %t.o && %metadata_disasm --mcpu=gaudi2 %t.o | FileCheck %s --check-prefix=GLOBAL_REG
 // RUN: %tpc_clang -O1 -c -x c -march=gaudi2 -DPREDICATE_LOAD %s -o %t.o && %metadata_disasm --mcpu=gaudi2 %t.o | FileCheck %s --check-prefix=PREDICATE_LOAD
 // RUN: %tpc_clang -O1 -c -x c -march=gaudi2 -DVECTOR_LOAD %s -o %t.o && %metadata_disasm --mcpu=gaudi2 %t.o | FileCheck %s --check-prefix=VECTOR_LOAD
+// RUN: %tpc_clang -O1 -S -x c -march=gaudi2 -DSHARED_REG %s -o - | FileCheck %s --check-prefix=SHARED_REG_ASM
+// RUN: %tpc_clang -O1 -c -x c -march=gaudi2 -DSHARED_REG %s -o %t.o && %metadata_disasm --mcpu=gaudi2 %t.o | FileCheck %s --check-prefix=SHARED_REG
+// RUN: %tpc_clang -O1 -c -x c -march=gaudi2 -DLATER_BLOCK %s -o %t.o && %metadata_disasm --mcpu=gaudi2 %t.o | FileCheck %s --check-prefix=LATER_BLOCK
+// RUN: %tpc_clang -O1 -c -x c -march=gaudi2 -DUPDATE_ADDR %s -o %t.o && %metadata_disasm --mcpu=gaudi2 %t.o | FileCheck %s --check-prefix=UPDATE_ADDR
+
+// The gen_addr rules are Habana's (fitted on 805 kernels): genAddrTensorMask
+// and scalarLd count every ld_g/st_g of the address register in the function,
+// whichever gen_addr wrote it; scalarSt counts a st_g only in the block of the
+// gen_addr whose address it stores to, also after an update_addr.
 
 void main(tensor a, tensor b, tensor out, int reg, int vpp) {
   int5 c = {0};
@@ -44,6 +53,28 @@ void main(tensor a, tensor b, tensor out, int reg, int vpp) {
 #elif defined(VECTOR_LOAD)
   __global void *p = gen_addr(c, a, 0, 0, 1, 0);
   v_f32_st_tnsr(c, out, v_f32_ld_g(p));
+#elif defined(SHARED_REG)
+  // The address of out depends on the loaded value, so it goes to the
+  // register that held the address of a.
+  int __global *p = gen_addr(c, a, 0, 0, 1, 0);
+  int x = *p;
+  int5 d = {x, 0, 0, 0, 0};
+  int __global *q = gen_addr(d, out, 0, 0, 1, 0);
+  *q = x + 1;
+#elif defined(LATER_BLOCK)
+  int __global *p = gen_addr(c, out, 0, 0, 1, 0);
+  int x = *p;
+  if (x > reg) {
+#pragma unroll 1
+    for (int i = 0; i < vpp; ++i)
+      x = x * 3 + i;
+    *p = x;
+  }
+#elif defined(UPDATE_ADDR)
+  void __global *p = gen_addr(c, out, 0, 0, 1, 0);
+  uint32_t_pair_t offset = {0x100};
+  update_addr(&p, offset);
+  *(int __global *)p = 7;
 #endif
 }
 
@@ -72,3 +103,24 @@ void main(tensor a, tensor b, tensor out, int reg, int vpp) {
 
 // VECTOR_LOAD-NOT: scalarLd
 // VECTOR_LOAD:     genAddrTensorMask[0]: DB 1
+
+// SHARED_REG_ASM: gen_addr dt=int8 [[AD:%AD[0-9]+]], 0x0,
+// SHARED_REG_ASM: ld_g {{.*}}[[AD]]
+// SHARED_REG_ASM: gen_addr dt=int8 [[AD]], 0x2,
+// SHARED_REG_ASM: st_g [[AD]],
+
+// SHARED_REG:      scalarLd[0]: DB 1
+// SHARED_REG-NEXT: scalarLd[2]: DB 1
+// SHARED_REG:      genAddrTensorMask[0]: DB 1
+// SHARED_REG-NEXT: genAddrTensorMask[2]: DB 1
+// SHARED_REG-NOT:  scalarSt[0]
+// SHARED_REG:      scalarSt[2]: DB 1
+// SHARED_REG-NOT:  scalarSt
+
+// LATER_BLOCK:     scalarLd[2]: DB 1
+// LATER_BLOCK:     genAddrTensorMask[2]: DB 1
+// LATER_BLOCK-NOT: scalarSt
+
+// UPDATE_ADDR:     genAddrTensorMask[2]: DB 1
+// UPDATE_ADDR:     scalarSt[2]: DB 1
+// UPDATE_ADDR-NOT: scalarSt
