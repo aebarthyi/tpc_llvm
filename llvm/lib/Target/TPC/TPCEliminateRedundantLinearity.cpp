@@ -44,6 +44,8 @@
 #include "llvm/Analysis/DDG.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/VectorUtils.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -2329,6 +2331,21 @@ static void applyTransforms(const InstructionsToTransform &Instructions) {
   applySwitchPatches(Instructions.TensorLdIntrinsicToSwitchPatch);
 }
 
+/// tpc.convert.linear only fixes the order of the result elements, so with a
+/// splat source tpc.convert gives the same vector. Habana's compiler emits the
+/// plain conversion there too. Without this, a linear conversion of a splat
+/// that no tensor load feeds is lowered with the shuffles that put the
+/// elements in linear order.
+static bool removeLinearityFromSplatSources(Function &F) {
+  IntrinsicsSet SplatConverts;
+  for (Instruction &I : instructions(F))
+    if (isTpcConvertLinearIntrinsic(I) && getSplatValue(I.getOperand(0)))
+      SplatConverts.insert(cast<IntrinsicInst>(&I));
+  removeLinearityFromTPCConvert(SplatConverts);
+  NumOptimizedTPCConvertLinearIntrinsics += SplatConverts.size();
+  return !SplatConverts.empty();
+}
+
 /// Check if function has instructions which might be optimized by the pass.
 static bool containsInstructionsToOptimize(const Function &F) {
   for (const BasicBlock &BB : F) {
@@ -2398,9 +2415,11 @@ TPCEliminateRedundantLinearityPass::run(Function &F,
   if (!EnableEliminateRedundantLinearity)
     return PreservedAnalyses::all();
 
+  const bool SplatsChanged = removeLinearityFromSplatSources(F);
+
   // Avoid heavy analysis if nothing to optimize here.
   if (!containsInstructionsToOptimize(F))
-    return PreservedAnalyses::all();
+    return SplatsChanged ? PreservedAnalyses::none() : PreservedAnalyses::all();
 
   LLVM_DEBUG(dbgs() << "Pass input:\n" << F << "\n");
 
@@ -2408,7 +2427,8 @@ TPCEliminateRedundantLinearityPass::run(Function &F,
   auto &SE = AM.getResult<ScalarEvolutionAnalysis>(F);
   auto &LI = AM.getResult<LoopAnalysis>(F);
 
-  if (!EliminateRedundantLinearityImpl::runImpl(F, AA, SE, LI, Cfg))
+  if (!EliminateRedundantLinearityImpl::runImpl(F, AA, SE, LI, Cfg) &&
+      !SplatsChanged)
     return PreservedAnalyses::all();
   return PreservedAnalyses::none();
 }
