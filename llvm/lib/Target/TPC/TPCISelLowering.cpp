@@ -461,6 +461,9 @@ static SDValue helperExtractSubRegSDValue(unsigned subReg, const SDLoc &DL,
   setOperationAction(ISD::TRUNCATE, MVT::v256i16, Custom);
   setOperationAction(ISD::TRUNCATE, MVT::v128i16, Custom);
   setOperationAction(ISD::TRUNCATE, MVT::v256i8, Custom);
+  // Instcombine makes `(b & 1) * 5` a select on the truncation to i1 lanes.
+  for (auto VT : {MVT::v64i1, MVT::v128i1, MVT::v256i1})
+    setOperationAction(ISD::TRUNCATE, VT, Custom);
 
   for (auto VT : {MVT::v256i8, MVT::v128i16}) {
     setOperationAction(ISD::FP_TO_SINT, VT, Custom);
@@ -10301,6 +10304,17 @@ SDValue TPCTargetLowering::lowerTRUNCATE(SDValue Op, SelectionDAG &DAG,
   EVT ResultVT = Op->getValueType(0);
   SDValue Src = Op.getOperand(0);
   EVT SrcType = Src.getValueType();
+  // To i1 lanes (a predicate): the low bit of each element, (x & 1) != 0,
+  // which is a vector compare.
+  if (ResultType.isVector() && ResultType.getVectorElementType() == MVT::i1) {
+    if (!SrcType.isVector() || !SrcType.getVectorElementType().isInteger() ||
+        !isTypeLegal(SrcType))
+      return SDValue();
+    SDValue Bit = DAG.getNode(ISD::AND, DL, SrcType, Src,
+                              DAG.getConstant(1, DL, SrcType));
+    return DAG.getSetCC(DL, ResultType, Bit, DAG.getConstant(0, DL, SrcType),
+                        ISD::SETNE);
+  }
   // A truncation of FP_TO_SINT or FP_TO_UINT finishes a float conversion and
   // saturates with the signedness of that node.
   bool IsUnsigned = Src.getOpcode() == ISD::FP_TO_UINT;
