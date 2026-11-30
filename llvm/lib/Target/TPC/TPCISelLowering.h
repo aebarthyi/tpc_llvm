@@ -110,6 +110,8 @@ namespace llvm {
                                     SDValue &Offset, ISD::MemIndexedMode &AM,
                                     SelectionDAG &DAG) const override;
     bool canMergeStoresTo(unsigned AS, EVT MemVT, const MachineFunction &MF) const override;
+    bool shouldReduceLoadWidth(SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
+                               std::optional<unsigned> ByteOffset) const override;
 
     SDValue lowerMUL(SDValue Op, SelectionDAG &DAG) const;
     SDValue lowerMULHU(SDValue Op, SelectionDAG &DAG) const;

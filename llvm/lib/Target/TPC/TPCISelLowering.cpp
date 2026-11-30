@@ -1146,6 +1146,19 @@ bool TPCTargetLowering::canMergeStoresTo(unsigned AS, EVT MemVT,
   return AS == AddressSpace::GLOBAL && MemVT.getSizeInBits() <= 4;
 }
 
+// LD_L reads the aligned 32-bit word of scalar local memory, whatever the low
+// bits of the address, so a load narrowed to a byte offset inside the word
+// (the DAGCombiner's `(trunc (srl (load p), 16))` -> `load p + 2`) gives the
+// word's low bits. Habana's compiler loads the word and shifts.
+bool TPCTargetLowering::shouldReduceLoadWidth(
+    SDNode *Load, ISD::LoadExtType ExtTy, EVT NewVT,
+    std::optional<unsigned> ByteOffset) const {
+  if (cast<MemSDNode>(Load)->getAddressSpace() == AddressSpace::LOCAL_SCALAR &&
+      (!ByteOffset || *ByteOffset % 4))
+    return false;
+  return TargetLowering::shouldReduceLoadWidth(Load, ExtTy, NewVT, ByteOffset);
+}
+
 
 static SDValue SelectCCHeart(SDValue Op0, SDValue Op1, SDValue Op2, SDValue Op3,
                              SDValue Op4, SelectionDAG &DAG, const SDLoc &DL) {
