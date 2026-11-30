@@ -1,4 +1,4 @@
-//===- TPCCarryDeps.cpp - Model the carry registers on ADD and SUB --------===//
+//===- TPCCarryDeps.cpp - Model the carry and LFSR registers --------------===//
 //
 // An integer ADD or SUB writes a carry (S_CARRY on the SPU, V_CARRY on the
 // VPU), and one with the CARRY switch (ADD) or the BORROW switch (SUB) reads
@@ -22,11 +22,20 @@
 // gaudi2 but not on gaudi; an i32 SUB writes it on gaudi2. To stay safe on
 // targets not measured, every integer ADD and SUB counts as a write.
 //
+// The VPU LFSR is the same kind of hidden register: a VPU CONVERT with
+// stochastic rounding (SR, CSR) takes random bits from it and advances it,
+// as READ LFSR does, so the two must stay in order. READ lists LFSR, the
+// CONVERT did not, and the machine scheduler moved a READ above a CONVERT
+// (both results changed on the gaudi2 simulator; Habana's compiler keeps the
+// source order). The pass gives such a CONVERT READ's operands, an implicit
+// use and a dead implicit def of LFSR, on the targets before gaudi3.
+//
 //===----------------------------------------------------------------------===//
 
 #include "MCTargetDesc/InstructionDB.h"
 #include "MCTargetDesc/TPCMCTargetDesc.h"
 #include "TPCInstrInfo.h"
+#include "TPCSubtarget.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/Statistic.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -147,6 +156,51 @@ bool isCarryOperand(const MachineOperand &MO) {
          (MO.getReg() == TPC::S_CARRY || MO.getReg() == TPC::V_CARRY);
 }
 
+/// A VPU CONVERT that rounds stochastically, and so uses the VPU LFSR.
+bool usesLFSR(const MachineInstr &MI) {
+  const MCInstrDesc &Desc = MI.getDesc();
+  if (!TPCII::isVPUInst(Desc))
+    return false;
+  switch (TPCII::getSlotOpCode(Desc)) {
+  case TPCII::vpuCONVERT:
+  case TPCII::vpuCONVERT_INT8:
+  case TPCII::vpuCONVERT_INT16:
+  case TPCII::vpuCONVERT_INT32:
+  case TPCII::vpuCONVERT_UINT8:
+  case TPCII::vpuCONVERT_UINT16:
+  case TPCII::vpuCONVERT_UINT32:
+    break;
+  default:
+    return false;
+  }
+  const unsigned RoundMode = getSwitches(MI) & TPCII::SW_GROUP_RM;
+  return RoundMode == TPCII::SW_SR || RoundMode == TPCII::SW_CSR;
+}
+
+bool addLFSROperands(MachineFunction &MF) {
+  if (!MF.getSubtarget<TPCSubtarget>().isPriorDoron1())
+    return false;
+  bool Changed = false;
+  for (MachineBasicBlock &MBB : MF)
+    for (MachineInstr &MI : MBB.instrs()) {
+      if (!usesLFSR(MI))
+        continue;
+      if (!findImplicit(MI, TPC::LFSR, /*Def=*/false)) {
+        MI.addOperand(MF, MachineOperand::CreateReg(TPC::LFSR, /*isDef=*/false,
+                                                    /*isImp=*/true));
+        Changed = true;
+      }
+      if (!findImplicit(MI, TPC::LFSR, /*Def=*/true)) {
+        MI.addOperand(MF, MachineOperand::CreateReg(TPC::LFSR, /*isDef=*/true,
+                                                    /*isImp=*/true,
+                                                    /*isKill=*/false,
+                                                    /*isDead=*/true));
+        Changed = true;
+      }
+    }
+  return Changed;
+}
+
 } // namespace
 
 char TPCCarryDeps::ID = 0;
@@ -157,6 +211,8 @@ INITIALIZE_PASS(TPCCarryDeps, DEBUG_TYPE, "TPC carry register dependencies",
 FunctionPass *llvm::createTPCCarryDeps() { return new TPCCarryDeps(); }
 
 bool TPCCarryDeps::runOnMachineFunction(MachineFunction &MF) {
+  bool Changed = addLFSROperands(MF);
+
   // Which carry registers the function reads. One that is never read needs
   // no ordering.
   unsigned ReadBits = 0;
@@ -165,10 +221,9 @@ bool TPCCarryDeps::runOnMachineFunction(MachineFunction &MF) {
       if (readsCarry(MI))
         ReadBits |= carryBit(getCarryRegister(MI));
   if (!ReadBits)
-    return false;
+    return Changed;
 
   // Add the operands that are missing.
-  bool Changed = false;
   for (MachineBasicBlock &MBB : MF) {
     for (MachineInstr &MI : MBB.instrs()) {
       const MCRegister Reg = getCarryRegister(MI);
