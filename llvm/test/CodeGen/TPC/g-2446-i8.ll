@@ -33,10 +33,13 @@ bb:
 
 ; CHECK-DAG: mul.i8   %A[[MUL:[0-9]+]], %V{{[0-9]+}}, %V{{[0-9]+}}
 
-; GAUDI2: convert.i32 all_lanes target_type=int8 rhne %V[[STT:[0-9]+]], %A[[MUL]]
+; The low byte of each 32-bit product, converted as unsigned, as Habana's
+; compiler 1.24.2 does.
+; CHECK-COUNT-4: and.u32 %V{{[0-9]+}}, %V{{[0-9]+}}, 0xff
+; GAUDI2: convert.u32 all_lanes target_type=uint8 rhne %V[[STT:[0-9]+]], %A[[MUL]]
 
-; DORON1: convert.i32 lower_lanes target_type=int8 rhne %V[[STT:[0-9]+]], %D0
-; DORON1: convert.i32 upper_lanes target_type=int8 rhne %V[[STT:[0-9]+]], %D2
+; DORON1: convert.u32 lower_lanes target_type=uint8 rhne %V[[STT:[0-9]+]], %D0
+; DORON1: convert.u32 upper_lanes target_type=uint8 rhne %V[[STT:[0-9]+]], %D2
 
 
 ; CHECK: st_tnsr  0x2, %I{{[0-9]+}}, %V[[STT]]

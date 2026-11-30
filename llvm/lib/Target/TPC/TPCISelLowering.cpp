@@ -10900,8 +10900,13 @@ SDValue TPCTargetLowering::lowerMUL(SDValue Op, SelectionDAG &DAG) const {
 
   static const EVT MulResultTable[3] = {MVT::v128i32, MVT::v256i16,
                                         MVT::v512i8};
-  // generate converts to extract o/p of the appropriate size.
-  if (VT == MVT::v128i16 && InstrOpCode == TPC::MULi16vvp) {
+  // MUL.I16 and MUL.I8 give 32-bit products in a register pair or quad, so
+  // the result is brought back to 16 or 8 bits as Habana's compiler does it,
+  // with a vector, scalar or immediate second operand alike (instcombine
+  // makes `mul x, 257` of `(x << 8) + x`): the 16-bit products by a convert,
+  // which saturates where C's multiply wraps, and the 8-bit ones by their low
+  // byte and a convert, which wraps.
+  if (VT == MVT::v128i16) {
     EVT ResultVT = MVT::v128i32;
     MachineSDNode *Node = DAG.getMachineNode(
         InstrOpCode, DL, ResultVT,
@@ -10916,7 +10921,7 @@ SDValue TPCTargetLowering::lowerMUL(SDValue Op, SelectionDAG &DAG) const {
         DAG.getUNDEF(VT), DAG.getRegister(TPC::SPRF_TRUE, MVT::i1),
         DAG.getTargetConstant(0, DL, MVT::i1), DAG, DL, true, nullptr);   
   }
-  else if (VT == MVT::v256i8 && InstrOpCode == TPC::MULi8vvp) {
+  else if (VT == MVT::v256i8) {
     if (Subtarget->hasMulI8()) {
       EVT ResultVT = MVT::v256i32;
       MachineSDNode *Node = DAG.getMachineNode(
@@ -10924,10 +10929,20 @@ SDValue TPCTargetLowering::lowerMUL(SDValue Op, SelectionDAG &DAG) const {
           {Op1, Op2, DataType, DAG.getTargetConstant(0, DL, MVT::i32),
            DAG.getUNDEF(ResultVT), DAG.getRegister(TPC::SPRF_TRUE, MVT::i1),
            DAG.getTargetConstant(0, DL, MVT::i1)});
+      // The low byte of each 32-bit product, converted as unsigned from the
+      // quad's lane order (all_lanes), as Habana's compiler does.
       SDValue Mul(Node, 0);
+      static const unsigned SubRegs[] = {TPC::sub_0, TPC::sub_1, TPC::sub_2,
+                                         TPC::sub_3};
+      SmallVector<SDValue, 4> Masked;
+      for (unsigned SubReg : SubRegs)
+        Masked.push_back(helperANDvipNodeCreate(
+            helperExtractSubRegSDValue(SubReg, DL, DAG, MVT::v64i32, Mul), DL,
+            DAG, TPCII::OpType::UINT32, 0xff, MVT::v64i32));
       return ConversionEntity(
-          VT, Mul, DAG.getTargetConstant(TPCII::INT32, DL, MVT::i8),
-          DAG.getTargetConstant(TPCII::SW_RHNE | TPCII::SW_TO_INT8, DL,
+          VT, createTuple(Masked, DAG),
+          DAG.getTargetConstant(TPCII::UINT32, DL, MVT::i8),
+          DAG.getTargetConstant(TPCII::SW_RHNE | TPCII::SW_TO_UINT8, DL,
                                 MVT::i32),
           DAG.getUNDEF(VT), DAG.getRegister(TPC::SPRF_TRUE, MVT::i1),
           DAG.getTargetConstant(0, DL, MVT::i1), DAG, DL, true, nullptr);

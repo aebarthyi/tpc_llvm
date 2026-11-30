@@ -1,6 +1,9 @@
 ; RUN: llc -march=tpc -mcpu=goya2 %s -o - | FileCheck %s
-; CHECK: convert_int32 all_lanes rhne to_8
-; CHECK: convert_int32 all_lanes rhne to_8
+; The low byte of each 32-bit product, converted as unsigned, as Habana's
+; compiler 1.24.2 does.
+; CHECK: and.u32 {{.*}}, 0xff
+; CHECK: convert_uint32 all_lanes rhne to_8
+; CHECK: convert_uint32 all_lanes rhne to_8
 
 ; ModuleID = 'mlir_kernel_llvm7.ll'
 source_filename = "LLVMDialectModule"
