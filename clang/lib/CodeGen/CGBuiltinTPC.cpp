@@ -2708,9 +2708,27 @@ static Value *emit_LOOKUP(CodeGenFunction *CGF, unsigned BuiltinID,
   Value *Predicate = CGF->EvaluateExprAsBool(E->getArg(PredOpNum));
   Value *Polarity  = CGF->EvaluateExprAsBool(E->getArg(PolarityOpNum));
 
+  const TargetInfo &TI = CGF->getContext().getTargetInfo();
+  // A 16-bit LOOKUP_1C without a data type switch is BV16 in Habana's
+  // compiler (gaudi, gaudi2, gaudi3), and its library relies on that:
+  // cast_packed_nf4_to_bf16 passes 0.
+  switch (BuiltinID) {
+  case TPC::BIv_i16_lookup_1c:
+  case TPC::BIv_u16_lookup_1c:
+  case TPC::BIv_bf16_lookup_1c:
+  case TPC::BIv_f16_lookup_1c:
+    if (!TI.hasFeature("goya") &&
+        (SwitchVal & TPCII::SW_LOOKUP_G2) == TPCII::SW_BV32) {
+      SwitchVal |= TPCII::SW_BV16;
+      SwitchSet = llvm::ConstantInt::get(CGF->Int32Ty, SwitchVal);
+    }
+    break;
+  default:
+    break;
+  }
+
   // Unless LOOKUP_DT == BV32 lookup is always updating.
   bool Update = false;
-  const TargetInfo &TI = CGF->getContext().getTargetInfo();
   if (TI.hasFeature("goya"))
     Update = (SwitchVal & TPCII::SW_LOOKUP_G1) != TPCII::SW_BV32;
   else
