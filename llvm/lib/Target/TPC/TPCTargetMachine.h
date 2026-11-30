@@ -38,6 +38,14 @@ public:
                         LoopStandardAnalysisResults &AR, LPMUpdater &U);
 };
 
+/// The count, at most \p Max, to unroll loop \p L in order by (copy k reads
+/// copy k-1's carried value): with a known trip count, the largest that
+/// divides it; with a run-time one, \p Max unless a private array the loop
+/// indexes bounds it to a few iterations. Below 2: do not unroll (see
+/// TPCTargetTransformInfo.cpp).
+unsigned getTPCInOrderUnrollCount(const Loop &L, ScalarEvolution &SE,
+                                  unsigned Max);
+
 /// Loop pass "tpc-remainder-loops": a loop that the branches before it show
 /// runs at most 8 times is kept from the runtime unroller (see
 /// TPCRemainderLoops.cpp).

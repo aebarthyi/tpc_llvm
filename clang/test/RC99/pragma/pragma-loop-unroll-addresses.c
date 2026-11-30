@@ -7,7 +7,8 @@
 // the 8. An address register cannot be spilled: it also holds its tensor, so
 // a load through one reloaded from a scalar pair fails (gaudi2 simulator:
 // "Wrong tensorDescriptorElementSizeType"; 1cat's w2_reduce_n256 and three
-// others). The unroll count is lowered to 4 (8 addresses). Unrolled by 6
+// others). The unroll count is lowered to 3, the largest within the 8
+// addresses that divides the 6 trips (no remainder loop). Unrolled by 6
 // (-tpc-pragma-chain-unroll-addresses=0), 5 of the 12 addresses are computed
 // again in the loop, right before their loads (TPCAddressRemat). Allowed more
 // live addresses than there are registers (-tpc-live-addresses=16), register

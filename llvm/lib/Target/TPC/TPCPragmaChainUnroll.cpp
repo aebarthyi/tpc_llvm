@@ -115,6 +115,15 @@ PreservedAnalyses TPCPragmaChainUnrollPass::run(Loop &L, LoopAnalysisManager &,
   if (MaxAddressRegisters && Addresses &&
       Count * Addresses > MaxAddressRegisters)
     Count = MaxAddressRegisters / Addresses;
+  // The copies cost code that runs once per launch, so the rules of the
+  // chain unroller apply (TPCTargetTransformInfo.cpp): a known trip count by
+  // a count that divides it, and a run-time one not when a private array
+  // bounds it to a few iterations. A loop left alone keeps its pragma, which
+  // the backend unroller refuses with a warning, as Habana's compiler does:
+  // the `#pragma loop_unroll(2)` loop of 1cat's
+  // expert_n256_silu_active_k_quant keeps a running max and writes
+  // activated[20], and its 3 copies took the kernel from 9120 to 14560 bytes.
+  Count = getTPCInOrderUnrollCount(L, AR.SE, Count);
   if (Count < 2)
     return PreservedAnalyses::all();
 

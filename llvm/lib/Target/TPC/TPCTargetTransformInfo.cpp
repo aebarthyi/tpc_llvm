@@ -18,6 +18,7 @@
 #include "llvm/Analysis/IVDescriptors.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
@@ -61,6 +62,87 @@ static cl::opt<unsigned> ChainUnrollBudget(
     cl::desc("Unroll such loops only while the function stays within this "
              "many IR instructions, so that the kernel fits the instruction "
              "cache (0: no limit)"));
+
+// These two apply to the loop_unroll pragma loops TPCPragmaChainUnroll hands
+// to LLVM's unroller as well (getTPCInOrderUnrollCount).
+static cl::opt<bool> ChainUnrollRemainder(
+    "tpc-chain-unroll-remainder", cl::Hidden, cl::init(false),
+    cl::desc("Unroll a loop in order with a known trip count also by a count "
+             "that does not divide it, with a remainder loop"));
+
+static cl::opt<unsigned> ChainUnrollArrayTrips(
+    "tpc-chain-unroll-array-trips", cl::Hidden, cl::init(32),
+    cl::desc("Do not unroll a loop in order whose trip count is known only at "
+             "run time if a private array it indexes by its induction "
+             "variable lets it run fewer times than this (0: no limit)"));
+
+// The most times loop L can run while its loads and stores of a private
+// array, at a stride of its induction variable, stay inside the array: one
+// past the end is undefined. 0 when no access bounds it.
+static uint64_t arrayTripBound(const Loop &L, ScalarEvolution &SE) {
+  const DataLayout &DL = L.getHeader()->getDataLayout();
+  uint64_t Bound = 0;
+  for (Instruction &I : *L.getHeader()) {
+    Value *Ptr = getLoadStorePointerOperand(&I);
+    if (!Ptr)
+      continue;
+    auto *AI = dyn_cast<AllocaInst>(getUnderlyingObject(Ptr));
+    if (!AI)
+      continue;
+    std::optional<TypeSize> Size = AI->getAllocationSize(DL);
+    if (!Size || Size->isScalable())
+      continue;
+    auto *AR = dyn_cast<SCEVAddRecExpr>(SE.removePointerBase(SE.getSCEV(Ptr)));
+    if (!AR || AR->getLoop() != &L || !AR->isAffine())
+      continue;
+    auto *Step = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
+    if (!Step || Step->getAPInt().isZero() ||
+        Step->getAPInt().getSignificantBits() > 32)
+      continue;
+    uint64_t Trips = Size->getFixedValue() /
+                     Step->getAPInt().abs().getZExtValue();
+    Bound = Bound ? std::min(Bound, Trips) : Trips;
+  }
+  return Bound;
+}
+
+// Code that runs once per launch costs a cold instruction fetch per 32-byte
+// line in serving: Synapse prefetches one 64 KB window of a recipe's code
+// into the TPC instruction cache, DeepSeek's decode recipes hold 56 to 107 KB,
+// and the rest is fetched again at every launch (12 cycles per line on an
+// idle gaudi2 card, measured 2026-11-29, 20 to 30 in serving). A loop
+// unrolled in order gets Count - 1 more copies of its body, and one more for
+// the remainder loop of a run-time trip count, which pays only when the loop
+// runs long enough per launch; the simulator and a kernel timed alone show
+// only the gain. So:
+// - A known trip count is unrolled only by a count that divides it. The
+//   counts that did not (4 into 19, 4 into 11, 2 into 5) were slower even
+//   with the code cached: the 18 test_kernels kernels this changes run 5%
+//   faster on the simulator with 26% less code (1cat's mhc_gates_positive
+//   15680 -> 9280 bytes).
+// - A run-time trip count is not unrolled when the loop indexes a private
+//   array by its induction variable that lets it run fewer than 32 times.
+//   1cat's DeepSeek kernels keep a row in such arrays (selected_mla_softmax's
+//   scores[10], the SiLU kernels' activated[20]) and run those loops 5 to 10
+//   times per launch at batch 1, where unrolling them cost more fetching than
+//   it gained; the long loops of tpc/bench index no such array.
+unsigned llvm::getTPCInOrderUnrollCount(const Loop &L, ScalarEvolution &SE,
+                                        unsigned Max) {
+  if (unsigned TripCount = SE.getSmallConstantTripCount(&L)) {
+    if (ChainUnrollRemainder)
+      return Max;
+    unsigned Count = std::min(Max, TripCount);
+    while (Count >= 2 && TripCount % Count)
+      --Count;
+    return Count;
+  }
+  if (ChainUnrollArrayTrips) {
+    uint64_t Bound = arrayTripBound(L, SE);
+    if (Bound && Bound < ChainUnrollArrayTrips)
+      return 0;
+  }
+  return Max;
+}
 
 // Vector registers (VRF) a value of type Ty takes: 1 for a 256-byte vector,
 // 2 for a pair (DRF), 4 for a quad (ARF), the sum over a struct; 0 for
@@ -303,6 +385,14 @@ void TPCTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
     if (Count < 2)
       return;
   }
+  Count = getTPCInOrderUnrollCount(*L, SE, Count);
+  LLVM_DEBUG(dbgs() << "chain-unroll " << L->getHeader()->getParent()->getName()
+                    << ":" << L->getHeader()->getName()
+                    << " trip " << SE.getSmallConstantTripCount(L)
+                    << " array bound " << arrayTripBound(*L, SE) << ": count "
+                    << Count << "\n");
+  if (Count < 2)
+    return;
   // The remainder loop needs the trip count: one SCEV cannot compute is no
   // use, and a 64-bit one (the sign-extended count of a 'kh <= h + 1' loop)
   // gives i64 arithmetic, which TPC cannot select.
@@ -312,6 +402,11 @@ void TPCTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
     return;
   UP.Partial = true;
   UP.Runtime = true;
+  // With a known trip count, the count divides it: keep LLVM from lowering it
+  // to one that does not (shouldPartialUnroll, under its size threshold). A
+  // run-time trip count always needs a remainder loop.
+  if (SE.getSmallConstantTripCount(L))
+    UP.AllowRemainder = ChainUnrollRemainder;
   UP.UpperBound = true;
   UP.MaxCount = Count;
   UP.PartialThreshold = std::max(UP.PartialThreshold, 400u);
