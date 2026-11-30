@@ -572,7 +572,10 @@ static Value *emit_CONVERT_TO(CodeGenFunction *CGF, unsigned BuiltinID,
                               llvm::Triple::ArchType Arch) {
   const unsigned ArgOpNum = 0;
   const unsigned OptionsOpNum = 1;
-  const unsigned AllowedSwitches = TPCII::SW_GROUP_RM | TPCII::SW_LINEAR;
+  // SW_CLIP_FP clips a float converted to a narrower float to its largest
+  // finite value, as Habana's compiler emits it (CONVERT ... clip_fp).
+  const unsigned AllowedSwitches =
+      TPCII::SW_GROUP_RM | TPCII::SW_LINEAR | TPCII::SW_CLIP_FP;
 
   const Expr *Src = E->getArg(ArgOpNum);
   QualType SrcElementType = Src->getType();
