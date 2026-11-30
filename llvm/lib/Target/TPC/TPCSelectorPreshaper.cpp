@@ -409,6 +409,17 @@ static void moveBitcastToSplatScalar(ShuffleVectorInst *Shuffle) {
                                                      Scalar, Index));
 }
 
+// The operation of binary operator I on the parts A and B of its operands,
+// with I's flags.
+static Value *createHalfOp(IRBuilder<> &Builder, Instruction &I, Value *A,
+                           Value *B) {
+  Value *V =
+      Builder.CreateBinOp(cast<BinaryOperator>(I).getOpcode(), A, B);
+  if (auto *BO = dyn_cast<BinaryOperator>(V))
+    BO->copyIRFlags(&I);
+  return V;
+}
+
 static void unvect_instr(Instruction &I, LLVMContext &Ctx)
 {
   IRBuilder<> Builder(&I);
@@ -1061,13 +1072,8 @@ bool TPCSelectorPreshaperLegacyPass::runOnFunction(Function &Func) {
             Value *novo21 = Builder.CreateShuffleVector(opnd0, v2, mask2);
             Value *novo12 = Builder.CreateShuffleVector(opnd1, v2, mask1);
             Value *novo22 = Builder.CreateShuffleVector(opnd1, v2, mask2);
-            Value *sum1, *sum2;
-            if (I.getOpcode() == Instruction::FSub) {
-              sum1 = Builder.CreateFSub(novo11, novo12);
-              sum2 = Builder.CreateFSub(novo21, novo22);
-            } else {
-              llvm_unreachable((I.dump(),"Has not happened yet, do similar"));
-            }
+            Value *sum1 = createHalfOp(Builder, I, novo11, novo12);
+            Value *sum2 = createHalfOp(Builder, I, novo21, novo22);
             auto maskconcat = createSequentialMask(0, 128, 0);
             Value *concatv =
                 Builder.CreateShuffleVector(sum1, sum2, maskconcat);
@@ -1091,15 +1097,10 @@ bool TPCSelectorPreshaperLegacyPass::runOnFunction(Function &Func) {
             Value *novo22 = Builder.CreateShuffleVector(opnd1, v2, mask2);
             Value *novo32 = Builder.CreateShuffleVector(opnd1, v2, mask3);
             Value *novo42 = Builder.CreateShuffleVector(opnd1, v2, mask4);
-            Value *sum1, *sum2,*sum3,*sum4;
-            if (I.getOpcode() == Instruction::FSub) {
-              sum1 = Builder.CreateFSub(novo11, novo12);
-              sum2 = Builder.CreateFSub(novo21, novo22);
-              sum3 = Builder.CreateFSub(novo31, novo32);
-              sum4 = Builder.CreateFSub(novo41, novo42);
-            } else {
-              llvm_unreachable((I.dump(), "Has not happened yet, do similar"));
-            }
+            Value *sum1 = createHalfOp(Builder, I, novo11, novo12);
+            Value *sum2 = createHalfOp(Builder, I, novo21, novo22);
+            Value *sum3 = createHalfOp(Builder, I, novo31, novo32);
+            Value *sum4 = createHalfOp(Builder, I, novo41, novo42);
             auto maskconcat = createSequentialMask(0, 128, 0);
             Value *concatv12 =
                 Builder.CreateShuffleVector(sum1, sum2, maskconcat);
