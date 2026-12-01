@@ -42,6 +42,7 @@ set(core_files
   tgmath.h
   tpc-defs.h
   tpc-lane.h
+  tpc-reduce.h
   tpc-reduction_functions_core.h
   tpc-special.h
   unwind.h

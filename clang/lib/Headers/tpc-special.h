@@ -2604,6 +2604,7 @@ inline float64 no_saturation_sigmoid_f32(float64 x)
 // Functions of Habana's library that the headers above lack, one header per
 // group of functions. They are embedded in the compiler as this file is.
 #include "tpc-lane.h"
+#include "tpc-reduce.h"
 
 #endif // TPC_SPECIAL_FUNCS_INCLUDED
 #endif // TPC_SPECIAL_H_INCLUDED

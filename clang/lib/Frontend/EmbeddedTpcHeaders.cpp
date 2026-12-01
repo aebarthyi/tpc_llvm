@@ -54,11 +54,20 @@ static const char ContentOf_tpc_lane[] = {
 static MemoryBuffer *BufferOf_tpc_lane
     = MemoryBuffer::getMemBuffer(ContentOf_tpc_lane, "tpc-lane.h").release();
 
+static const char ContentOf_tpc_reduce[] = {
+#include "tpc-reduce.h.inc"
+  '\0'
+};
+
+static MemoryBuffer *BufferOf_tpc_reduce
+    = MemoryBuffer::getMemBuffer(ContentOf_tpc_reduce, "tpc-reduce.h").release();
+
 static const CompilerInvocation::EmbeddedFile EmbeddedFiles[] = {
   CompilerInvocation::EmbeddedFile { "tpc-defs.h", BufferOf_tpc_defs },
   CompilerInvocation::EmbeddedFile { "tpc-reduction_functions_core.h", BufferOf_reduction },
   CompilerInvocation::EmbeddedFile { "tpc-special.h", BufferOf_tpc_special },
-  CompilerInvocation::EmbeddedFile { "tpc-lane.h", BufferOf_tpc_lane, false }
+  CompilerInvocation::EmbeddedFile { "tpc-lane.h", BufferOf_tpc_lane, false },
+  CompilerInvocation::EmbeddedFile { "tpc-reduce.h", BufferOf_tpc_reduce, false }
 };
 
 ArrayRef<CompilerInvocation::EmbeddedFile> CompilerInvocation::getEmbeddedFiles() {
