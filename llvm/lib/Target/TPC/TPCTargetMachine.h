@@ -167,6 +167,7 @@ void initializeTPCPredicateOptimizerPass(PassRegistry &);
 
 FunctionPass *createTPCIncMerger();
 void initializeTPCIncMergerPass(PassRegistry &);
+void initializeTPCSplitI64Pass(PassRegistry &);
 
 /// Pass "tpc-trans-intr".
 class TPCTransformIntrinPass : public PassInfoMixin<TPCTransformIntrinPass> {
@@ -219,6 +220,8 @@ FunctionPass *createTPCCostModelEmitter();
 FunctionPass *createEventProfilerInject();
 FunctionPass *createTPCFMAoptPass();
 FunctionPass *createTPCUnbranchPass();
+class TPCTargetMachine;
+ModulePass *createTPCSplitI64(const TPCTargetMachine *TM);
 FunctionPass *createTPCSelectorPreshaper();
 FunctionPass *createTPCSingleUseScalarOptimizer();
 FunctionPass *createTPCSubregInitElimination();

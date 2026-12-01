@@ -354,7 +354,13 @@ void TPCElfSpecSet::searchPrintF(MachineFunction &Func) {
 
 void TPCElfSpecSet::CalculateTPCMetadata(const MachineFunction &Func) {
   // Calculate TPCMetadata.paramsNum
- TPCMetadata.paramsNum = Func.getFunction().arg_size();
+  // A long argument takes two SRFs and counts once (see TPCSplitI64).
+  const Function &F = Func.getFunction();
+  TPCMetadata.paramsNum = F.arg_size();
+  if (F.hasFnAttribute("tpc-params-num"))
+    F.getFnAttribute("tpc-params-num")
+        .getValueAsString()
+        .getAsInteger(10, TPCMetadata.paramsNum);
 
   // Calculate TPCMetadata.lockUnLock
   for (int i = 0; i < numberOfLockRegister+1; i++) {

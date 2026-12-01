@@ -66,6 +66,7 @@ set(sources
   TPCModuloScheduling.cpp
   TPCOptimizeHWLoopsGuards.cpp
   TPCSelectorPreshaper.cpp
+  TPCSplitI64.cpp
   TPCSingleUseScalarOptimizer.cpp
   TPCIndexSpaceGen.cpp
   TPCSoftwareLoopPipelining.cpp
