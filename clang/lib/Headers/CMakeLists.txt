@@ -43,6 +43,7 @@ set(core_files
   tpc-defs.h
   tpc-descriptor.h
   tpc-lane.h
+  tpc-math-exp.h
   tpc-random.h
   tpc-reduce.h
   tpc-reduction_functions_core.h

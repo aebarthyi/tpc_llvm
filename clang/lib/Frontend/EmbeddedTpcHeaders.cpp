@@ -78,6 +78,14 @@ static const char ContentOf_tpc_random[] = {
 static MemoryBuffer *BufferOf_tpc_random
     = MemoryBuffer::getMemBuffer(ContentOf_tpc_random, "tpc-random.h").release();
 
+static const char ContentOf_tpc_math_exp[] = {
+#include "tpc-math-exp.h.inc"
+  '\0'
+};
+
+static MemoryBuffer *BufferOf_tpc_math_exp
+    = MemoryBuffer::getMemBuffer(ContentOf_tpc_math_exp, "tpc-math-exp.h").release();
+
 static const CompilerInvocation::EmbeddedFile EmbeddedFiles[] = {
   CompilerInvocation::EmbeddedFile { "tpc-defs.h", BufferOf_tpc_defs },
   CompilerInvocation::EmbeddedFile { "tpc-reduction_functions_core.h", BufferOf_reduction },
@@ -85,7 +93,8 @@ static const CompilerInvocation::EmbeddedFile EmbeddedFiles[] = {
   CompilerInvocation::EmbeddedFile { "tpc-lane.h", BufferOf_tpc_lane, false },
   CompilerInvocation::EmbeddedFile { "tpc-reduce.h", BufferOf_tpc_reduce, false },
   CompilerInvocation::EmbeddedFile { "tpc-descriptor.h", BufferOf_tpc_descriptor, false },
-  CompilerInvocation::EmbeddedFile { "tpc-random.h", BufferOf_tpc_random, false }
+  CompilerInvocation::EmbeddedFile { "tpc-random.h", BufferOf_tpc_random, false },
+  CompilerInvocation::EmbeddedFile { "tpc-math-exp.h", BufferOf_tpc_math_exp, false }
 };
 
 ArrayRef<CompilerInvocation::EmbeddedFile> CompilerInvocation::getEmbeddedFiles() {

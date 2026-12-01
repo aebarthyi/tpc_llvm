@@ -31,6 +31,7 @@ set(embedded_files
   tpc-reduce.h
   tpc-descriptor.h
   tpc-random.h
+  tpc-math-exp.h
 )
 
 # Create files with embedded sources.
