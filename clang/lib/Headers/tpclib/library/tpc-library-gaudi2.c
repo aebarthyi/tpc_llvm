@@ -22,3 +22,4 @@
 #include "tpc-descriptor.c"
 #include "tpc-random.c"
 #include "tpc-math-exp.c"
+#include "tpc-math.c"
