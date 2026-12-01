@@ -153,6 +153,22 @@ def CastToImm32 : SDNodeXForm<imm, [{
   return CurDAG->getTargetConstant(N->getZExtValue(), SDLoc(N), MVT::i32);
 }]>;
 
+// -n, the amount of an ASH for an arithmetic shift right by n: the whole
+// value, or only its low 16 or 8 bits.
+def NegImm32 : SDNodeXForm<imm, [{
+  return CurDAG->getSignedTargetConstant(-N->getSExtValue(), SDLoc(N), MVT::i32);
+}]>;
+def NegImm16 : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(-N->getSExtValue() & 0xFFFF, SDLoc(N), MVT::i32);
+}]>;
+def NegImm8 : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(-N->getSExtValue() & 0xFF, SDLoc(N), MVT::i32);
+}]>;
+// -n as the 8-bit immediate of ASH.
+def NegImmAsh : SDNodeXForm<imm, [{
+  return CurDAG->getSignedTargetConstant(-N->getSExtValue(), SDLoc(N), MVT::i8);
+}]>;
+
 // A scalar or immediate SRC2 of SHUFFLE is broadcast to every 32-bit lane, and
 // each element reads its own control byte from it, so a splat of one control
 // byte must repeat the byte in all four bytes of the 32-bit value.
@@ -6064,6 +6080,21 @@ defm SUBx2 : AddSubX2F32Instr<0b000011, "sub$optype $sw$x2 $dest, $op1, $op2, $o
 defm : BinaryIntegerVector<sub,  SUBvvp, SUBvsp, SUBvip>;
 defm : BinaryFloatVector<fsub, SUBvvp, SUBvsp, SUBvip>;
 
+// c - x for a constant c, -x too: SUB x, c with the NEG switch (2), which
+// gives -(x - c), as Habana's compiler does, instead of a MOV of c and a SUB.
+def : Pat<(sub (i32 imm:$c), i32:$x),
+          (SUBsip SRF:$x, (CastToImm32 $c), OpType.INT32, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+def : Pat<(sub (i16 imm:$c), i16:$x),
+          (SUBsip SRF:$x, (CastToImm32 $c), OpType.INT16, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+def : Pat<(sub (i8 imm:$c), i8:$x),
+          (SUBsip SRF:$x, (CastToImm32 $c), OpType.INT8, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+def : Pat<(sub (v64i32 (vsplati32 (i32 imm:$c))), v64i32:$x),
+          (SUBvip $x, (CastToImm32 $c), OpType.INT32, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+def : Pat<(sub (v128i16 (vsplati16 (i16 imm:$c))), v128i16:$x),
+          (SUBvip $x, (CastToImm32 $c), OpType.INT16, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+def : Pat<(sub (v256i8 (vsplati8 (i8 imm:$c))), v256i8:$x),
+          (SUBvip $x, (CastToImm32 $c), OpType.INT8, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+
 foreach pred = [i1, v256i1] in {
   foreach type = [v256i8, v128i16, v64i32] in
     defm : BinaryVectorIntrinsics<int_tpc_sub, "SUB", type, type, pred>;
@@ -8665,97 +8696,47 @@ def : Pat<(i16 (mul i16:$src1, i16:$src2)),       (MULssp SRF:$src1, SRF:$src2, 
 def : Pat<(i8  (mul i8:$src1, i8:$src2)),         (MULssp SRF:$src1, SRF:$src2, OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, 0)>;
 
 
-// ASH instruction performs arithmetic shift of src1: dst = src1 * (2^src2)
-// in the case of right shift src2 sould be less than 0. Consequently, we should inverse src2 by subsription from 0.
-// Full chain of arithmetic shift right:
-// MOV Reg1 0
-// SUB Reg2 Reg1 src2
-// ASH Reg3 src1 Reg2
-// ---------------------------------------------------------
-// TODO: change subscription from 0 to using NEG switch in SUB instruction
+// ASH shifts src1 left by src2, right for a negative src2, so an arithmetic
+// shift right by n is an ASH by -n, as in Habana's compiler: an immediate -n
+// for a 32-bit scalar, a register holding -n for the others (for 16- and 8-bit
+// scalars only its low 16 or 8 bits, as Habana's compiler leaves them), and
+// for a shift amount in a register -n = SUB n, 0 with the NEG switch (2).
 
 def : Pat<(sra i32:$src1, i32:$src2),
-          (ASHssp SRF:$src1,
-                 (SUBssp (MOVsip (i32 0), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                          SRF:$src2, OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                 OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHssp SRF:$src1, (SUBsip SRF:$src2, (i32 0), OpType.INT32, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra i32:$src1, (i32 imm:$src2)),
-          (ASHssp SRF:$src1,
-                 (SUBsip (MOVsip (i32 0), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         imm:$src2, OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                 OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHsip SRF:$src1, (NegImmAsh $src2), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 
 def : Pat<(sra i16:$src1, i16:$src2),
-          (ASHssp SRF:$src1,
-                 (SUBssp (MOVsip (i32 0), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                        i16:$src2, OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                 OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHssp SRF:$src1, (SUBsip i16:$src2, (i32 0), OpType.INT16, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra i16:$src1, (i32 imm:$src2)),
-          (ASHssp SRF:$src1,
-                 (ANDsip (SUBsip (MOVsip (i32 0), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                                 (i32 imm:$src2), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         (i32 0xffff), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHssp SRF:$src1, (MOVsip (NegImm16 $src2), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 
 def : Pat<(sra i8:$src1, i8:$src2),
-          (ASHssp SRF:$src1,
-                 (SUBssp (MOVsip (i32 0), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                           SRF:$src2, OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHssp SRF:$src1, (SUBsip SRF:$src2, (i32 0), OpType.INT8, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra i8:$src1, (i32 imm:$src2)),
-          (ASHssp SRF:$src1,
-                 (ANDsip (SUBsip (MOVsip (i32 0), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                                 (i32 imm:$src2), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         (i32 0xff), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHssp SRF:$src1, (MOVsip (NegImm8 $src2), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 
 def : Pat<(sra v64i32:$src1, v64i32:$src2),
-          (ASHvvp v64i32:$src1,
-                 (SUBvvp (MOVvip (i32 0), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         v64i32:$src2, OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvvp v64i32:$src1, (SUBvip v64i32:$src2, (i32 0), OpType.INT32, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra v64i32:$src1, (v64i32 (vsplati32 i32:$src2))),
-          (ASHvsp v64i32:$src1,
-                 (SUBssp (MOVsip (i32 0), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                          i32:$src2, OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvsp v64i32:$src1, (SUBsip i32:$src2, (i32 0), OpType.INT32, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra v64i32:$src1, (v64i32 (vsplati32 (i32 imm:$src2)))),
-          (ASHvsp v64i32:$src1,
-                 (SUBsip (MOVsip (i32 0), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         (i32 imm:$src2), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvsp v64i32:$src1, (MOVsip (NegImm32 $src2), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 
 def : Pat<(sra v128i16:$src1, v128i16:$src2),
-          (ASHvvp v128i16:$src1,
-                 (SUBvvp (MOVvip (i32 0), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                          v128i16:$src2, OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvvp v128i16:$src1, (SUBvip v128i16:$src2, (i32 0), OpType.INT16, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra v128i16:$src1, (v128i16 (vsplati16 i16:$src2))),
-          (ASHvsp v128i16:$src1,
-                 (SUBssp (MOVsip (i32 0), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                          i16:$src2, OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvsp v128i16:$src1, (SUBsip i16:$src2, (i32 0), OpType.INT16, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra v128i16:$src1, (v128i16 (vsplati16 (i16 imm:$src2)))),
-          (ASHvsp v128i16:$src1,
-                 (SUBsip (MOVsip (i32 0), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         (i32 (CastToImm32 $src2)), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvsp v128i16:$src1, (MOVsip (NegImm32 $src2), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 
 def : Pat<(sra v256i8:$src1, v256i8:$src2),
-          (ASHvvp v256i8:$src1,
-                 (SUBvvp (MOVvip (i32 0), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                          v256i8:$src2, OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvvp v256i8:$src1, (SUBvip v256i8:$src2, (i32 0), OpType.INT8, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra v256i8:$src1, (v256i8 (vsplati8 i8:$src2))),
-          (ASHvsp v256i8:$src1,
-                 (SUBssp (MOVsip (i32 0), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                          i8:$src2, OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvsp v256i8:$src1, (SUBsip i8:$src2, (i32 0), OpType.INT8, (i32 2), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(sra v256i8:$src1, (v256i8 (vsplati8 (i8 imm:$src2)))),
-          (ASHvsp v256i8:$src1,
-                 (SUBsip (MOVsip (i32 0), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                         (i32 (CastToImm32 $src2)), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)),
-                  OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
+          (ASHvsp v256i8:$src1, (MOVsip (NegImm32 $src2), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)), OpType.INT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 
 def : Pat<(fneg f32:$e), (XORsip f32:$e, 0x80000000, OpType.FP32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
 def : Pat<(fneg bf16:$e), (XORsip bf16:$e, 0x8000, OpType.BF16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))>;
