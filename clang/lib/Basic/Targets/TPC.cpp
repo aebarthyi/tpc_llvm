@@ -114,7 +114,9 @@ TPCTargetInfo::TPCTargetInfo(const llvm::Triple &Triple, const TargetOptions &TO
 
   IntWidth = 32;
   IntAlign = 32;
-  LongWidth = 32;
+  // long is 8 bytes and 4-byte aligned, as in Habana's compiler. Its
+  // arithmetic is split into 32-bit halves by TPCSplitI64.
+  LongWidth = 64;
   LongLongWidth = 64;
   LongAlign = LongLongAlign = 32;
   PointerWidth = 32;

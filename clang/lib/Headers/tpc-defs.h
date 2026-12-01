@@ -386,7 +386,7 @@ typedef struct _uchar256_minihalf256_pair_t {
   minihalf256 v2;
 } uchar256_minihalf256_pair_t;
 
-typedef long squeeze_cntr;
+typedef int squeeze_cntr;
 #endif
 
 // Address space specifiers

@@ -105,6 +105,12 @@ such inputs.
   values, so these operands act as negative numbers and the results differ from C.
   Scalar unsigned `/` and `%` are correct. `udiv_vec_u32` and `urem_vec_u32` record
   Habana's behaviour.
+* **A `long` shifted by a variable amount of 0.** Habana's compiler moves the
+  bits that cross between the 32-bit halves with a shift by 32 minus the
+  amount, and the hardware does not shift a register by 32, so `x << n`,
+  `x >> n` with `n == 0` get the other half's bits ored in (`x << 0` has the
+  high word `x.hi | x.lo`). The fork gives C's result. `long_ops_i64` uses no
+  zero amount; `llvm/test/CodeGen/TPC/split-i64.ll` checks the fork's code.
 * **`gaudi3`.** The fork's name for it is `doron1`, and it accepts both. The
   kernels run as `gaudi3`; compile parity builds the sources whose RUN lines name
   `doron1` or `gaudi3` with `-march=gaudi3`, since Habana's compiler has no
