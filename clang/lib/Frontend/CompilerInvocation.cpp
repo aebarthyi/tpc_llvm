@@ -5322,7 +5322,8 @@ static void applyTPCDefaults(CompilerInvocation &Res,
       ArrayRef<CompilerInvocation::EmbeddedFile> EmbeddedFiles =
           CompilerInvocation::getEmbeddedFiles();
       for (const CompilerInvocation::EmbeddedFile &F : EmbeddedFiles) {
-        PPOpts.Includes.push_back(F.Name.str());
+        if (F.Preinclude)
+          PPOpts.Includes.push_back(F.Name.str());
         auto P = std::make_pair(F.Name.str(), F.Content);
         PPOpts.RemappedFileBuffers.push_back(P);
       }

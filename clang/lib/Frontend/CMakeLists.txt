@@ -27,6 +27,7 @@ set(embedded_files
   tpc-defs.h
   tpc-reduction_functions_core.h
   tpc-special.h
+  tpc-lane.h
 )
 
 # Create files with embedded sources.

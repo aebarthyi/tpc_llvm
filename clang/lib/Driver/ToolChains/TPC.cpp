@@ -207,6 +207,20 @@ void TPCToolChain::addClangTargetOptions(const llvm::opt::ArgList &DriverArgs,
       CC1Args.push_back("-mlink-builtin-bitcode");
       CC1Args.push_back(DriverArgs.MakeArgString(BCLibraryPath));
     }
+
+    // The TPC function library: the code of the functions that the library
+    // headers declare (tpc-lane.h, ...), built into the resource directory
+    // by the tpc-library target. Only the functions a kernel calls are
+    // linked. Without the file, a call fails as "used but not defined".
+    if (CPUName == "gaudi2") {
+      SmallString<256> TPCLibraryPath = StringRef(getDriver().ResourceDir);
+      llvm::sys::path::append(TPCLibraryPath, "lib",
+                              "tpc-library-" + CPUName + ".bc");
+      if (getVFS().exists(TPCLibraryPath)) {
+        CC1Args.push_back("-mlink-builtin-bitcode");
+        CC1Args.push_back(DriverArgs.MakeArgString(TPCLibraryPath));
+      }
+    }
   }
 
   // TPC Cost Model.

@@ -356,6 +356,9 @@ public:
   struct EmbeddedFile {
     StringRef Name;
     llvm::MemoryBuffer *Content;
+    // Included before the source, as with -include. The others are only found
+    // by an #include in another embedded header.
+    bool Preinclude = true;
   };
   static ArrayRef<EmbeddedFile> getEmbeddedFiles();
 #endif

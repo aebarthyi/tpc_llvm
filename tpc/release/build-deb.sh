@@ -114,7 +114,7 @@ cmake -G Ninja -S "$SRC/llvm" -B "$BUILD" \
   -DTPC_LLVM_VERSION="$VERSION" \
   "${LINKER[@]}"
 
-TARGETS=(clang llvm-objdump clang-resource-headers)
+TARGETS=(clang llvm-objdump clang-resource-headers tpc-library)
 if [ "$TEST" = 1 ]; then TARGETS+=("${LIT_TOOLS[@]}"); fi
 ninja -C "$BUILD" -j "$JOBS" "${TARGETS[@]}"
 
@@ -142,6 +142,9 @@ install -m 755 "$(readlink -f "$BUILD/bin/tpc-clang")" "$P/bin/tpc-clang"
 install -m 755 "$(readlink -f "$BUILD/bin/llvm-objdump")" \
   "$P/bin/tpc-llvm-objdump"
 cp -R "$BUILD/lib/clang/$RES/include" "$P/lib/clang/$RES/"
+# The TPC function library, which the driver links into kernels.
+install -d "$P/lib/clang/$RES/lib"
+install -m 644 "$BUILD/lib/clang/$RES/lib/"tpc-library-*.bc "$P/lib/clang/$RES/lib/"
 install -m 644 "$SRC/LICENSE.TXT" "$SRC/README.md" "$P/share/doc/tpc-llvm/"
 {
   echo "tpc-llvm $VERSION, built from $HOMEPAGE at $REV."
