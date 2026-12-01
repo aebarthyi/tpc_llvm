@@ -41,6 +41,7 @@ set(core_files
   stdnoreturn.h
   tgmath.h
   tpc-defs.h
+  tpc-descriptor.h
   tpc-lane.h
   tpc-reduce.h
   tpc-reduction_functions_core.h
