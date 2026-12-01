@@ -20,3 +20,4 @@
 #include "tpc-lane.c"
 #include "tpc-reduce.c"
 #include "tpc-descriptor.c"
+#include "tpc-random.c"

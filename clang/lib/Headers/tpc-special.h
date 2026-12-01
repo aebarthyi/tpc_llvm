@@ -2606,6 +2606,7 @@ inline float64 no_saturation_sigmoid_f32(float64 x)
 #include "tpc-lane.h"
 #include "tpc-reduce.h"
 #include "tpc-descriptor.h"
+#include "tpc-random.h"
 
 #endif // TPC_SPECIAL_FUNCS_INCLUDED
 #endif // TPC_SPECIAL_H_INCLUDED
