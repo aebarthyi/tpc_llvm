@@ -289,6 +289,36 @@ define void @casts(ptr addrspace(1) %ptr, i64 %x, i16 %h) {
   ret void
 }
 
+; Saturating add and sub, and three-way compares, which InstCombine forms
+; (`if (q != 0) q -= 1` becomes usub.sat): an operation, a compare, selects.
+; CHECK-LABEL: define void @saturating(
+; CHECK-NOT:  call {{.*}}@llvm.{{[us](add|sub)}}.sat
+; CHECK-NOT:  call {{.*}}@llvm.{{[su]}}cmp
+; CHECK:      select i1 %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 0
+; CHECK-NEXT: select i1 %{{[0-9]+}}, i32 %{{[0-9]+}}, i32 0
+; CHECK:      select i1 %{{[0-9]+}}, i32 -1, i32 %{{[0-9]+}}
+; CHECK-NEXT: select i1 %{{[0-9]+}}, i32 -1, i32 %{{[0-9]+}}
+; CHECK:      select i1 %{{[0-9]+}}, i32 -2147483648, i32 2147483647
+; CHECK:      %sc = select i1 %{{[0-9]+}}, i32 -1, i32 %{{[0-9]+}}
+; CHECK:      %uc = select i1 %{{[0-9]+}}, i8 -1, i8 %{{[0-9]+}}
+; CHECK:      ret void
+define void @saturating(i64 %x, i64 %y) {
+  %us = call i64 @llvm.usub.sat.i64(i64 %x, i64 1)
+  %ua = call i64 @llvm.uadd.sat.i64(i64 %x, i64 %y)
+  %ss = call i64 @llvm.ssub.sat.i64(i64 %x, i64 %y)
+  %sa = call i64 @llvm.sadd.sat.i64(i64 %x, i64 %y)
+  %sc = call i32 @llvm.scmp.i32.i64(i64 %x, i64 %y)
+  %uc = call i8 @llvm.ucmp.i8.i64(i64 %x, i64 %y)
+  %a = xor i64 %us, %ua
+  %b = xor i64 %ss, %sa
+  %c = xor i64 %a, %b
+  store i64 %c, ptr addrspace(1) @p, align 4
+  %u32 = sext i8 %uc to i32
+  %s = add i32 %sc, %u32
+  store i32 %s, ptr addrspace(1) @q, align 4
+  ret void
+}
+
 declare i64 @llvm.ctpop.i64(i64)
 declare i64 @llvm.ctlz.i64(i64, i1)
 declare i64 @llvm.cttz.i64(i64, i1)
@@ -296,6 +326,12 @@ declare i64 @llvm.bswap.i64(i64)
 declare i64 @llvm.smin.i64(i64, i64)
 declare i64 @llvm.abs.i64(i64, i1)
 declare i64 @llvm.fshl.i64(i64, i64, i64)
+declare i64 @llvm.usub.sat.i64(i64, i64)
+declare i64 @llvm.uadd.sat.i64(i64, i64)
+declare i64 @llvm.ssub.sat.i64(i64, i64)
+declare i64 @llvm.sadd.sat.i64(i64, i64)
+declare i32 @llvm.scmp.i32.i64(i64, i64)
+declare i8 @llvm.ucmp.i8.i64(i64, i64)
 
 ; A long argument takes two i32 arguments; the .tpc_metadata parameter
 ; count stays 3.

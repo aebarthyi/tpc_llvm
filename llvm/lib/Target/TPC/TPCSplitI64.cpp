@@ -24,9 +24,10 @@
 //   and also    and, or, xor, select, phi, sext, zext, trunc, freeze, loads
 //               and stores (two i32 accesses, low at the lower address),
 //               casts to and from 32-bit pointers and 64-bit vectors, the
-//               ctpop, ctlz, cttz, bswap, bitreverse, min, max, abs and
-//               funnel shift intrinsics, switch, and division and remainder
-//               by a power of 2.
+//               ctpop, ctlz, cttz, bswap, bitreverse, min, max, abs,
+//               saturating add and sub, three-way compare and funnel shift
+//               intrinsics, switch, and division and remainder by a power of
+//               2.
 //
 // A kernel argument of type long takes two SRFs, low half first, as in
 // Habana's compiler: the pass gives the kernel two i32 arguments in its place.
@@ -427,12 +428,16 @@ bool Splitter::expand(Instruction &I) {
     }
   }
   auto *II = dyn_cast<IntrinsicInst>(&I);
-  if (!II || !isI64(II))
+  if (!II)
+    return false;
+  Intrinsic::ID ID = II->getIntrinsicID();
+  bool ThreeWay = ID == Intrinsic::scmp || ID == Intrinsic::ucmp;
+  if (!isI64(II) && !(ThreeWay && isI64(II->getArgOperand(0))))
     return false;
   Builder B(Ctx, ConstantFolder(), Inserter);
   B.SetInsertPoint(II);
   Value *R = nullptr;
-  switch (II->getIntrinsicID()) {
+  switch (ID) {
   case Intrinsic::smax:
   case Intrinsic::smin:
   case Intrinsic::umax:
@@ -445,6 +450,44 @@ bool Splitter::expand(Instruction &I) {
   case Intrinsic::abs: {
     Value *A = II->getArgOperand(0);
     R = B.CreateSelect(B.CreateICmpSLT(A, B.getInt64(0)), B.CreateNeg(A), A);
+    break;
+  }
+  // InstCombine forms these from compares and selects, as in
+  // `if (q != 0) q -= 1`.
+  case Intrinsic::usub_sat:
+  case Intrinsic::uadd_sat: {
+    Value *A = II->getArgOperand(0), *C = II->getArgOperand(1);
+    if (ID == Intrinsic::usub_sat) {
+      R = B.CreateSelect(B.CreateICmpUGT(A, C), B.CreateSub(A, C),
+                         B.getInt64(0));
+    } else {
+      Value *Sum = B.CreateAdd(A, C);
+      R = B.CreateSelect(B.CreateICmpULT(Sum, A), B.getInt64(~0ULL), Sum);
+    }
+    break;
+  }
+  case Intrinsic::ssub_sat:
+  case Intrinsic::sadd_sat: {
+    // Overflow when the result's sign is wrong: then the limit on A's side.
+    Value *A = II->getArgOperand(0), *C = II->getArgOperand(1);
+    bool Add = ID == Intrinsic::sadd_sat;
+    Value *Res = Add ? B.CreateAdd(A, C) : B.CreateSub(A, C);
+    Value *Ovf = Add ? B.CreateAnd(B.CreateXor(A, Res), B.CreateXor(C, Res))
+                     : B.CreateAnd(B.CreateXor(A, C), B.CreateXor(A, Res));
+    Value *Limit = B.CreateSelect(B.CreateICmpSLT(A, B.getInt64(0)),
+                                  B.getInt64(INT64_MIN), B.getInt64(INT64_MAX));
+    R = B.CreateSelect(B.CreateICmpSLT(Ovf, B.getInt64(0)), Limit, Res);
+    break;
+  }
+  case Intrinsic::scmp:
+  case Intrinsic::ucmp: {
+    Value *A = II->getArgOperand(0), *C = II->getArgOperand(1);
+    bool Signed = ID == Intrinsic::scmp;
+    Type *Ty = II->getType();
+    Value *Less = Signed ? B.CreateICmpSLT(A, C) : B.CreateICmpULT(A, C);
+    Value *Grt = Signed ? B.CreateICmpSGT(A, C) : B.CreateICmpUGT(A, C);
+    R = B.CreateSelect(Less, ConstantInt::getSigned(Ty, -1),
+                       B.CreateZExt(Grt, Ty));
     break;
   }
   case Intrinsic::fshl:
