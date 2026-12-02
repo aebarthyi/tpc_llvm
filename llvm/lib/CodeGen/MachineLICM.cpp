@@ -974,6 +974,21 @@ MachineLICMImpl::calcRegisterCost(const MachineInstr *MI, bool ConsiderSeen,
     if (MO.isDef())
       RCCost = W.RegWeight;
     else {
+#ifdef LLVM_TPC_COMPILER
+      // Almost every TPC instruction reads the income of its result, a tied
+      // use, usually of an IMPLICIT_DEF that occupies no register (it becomes
+      // an undef operand before register allocation). Counted as a kill, it
+      // cancelled the cost of the def, and hoisting never looked like it
+      // raised the pressure. As Habana's compiler measurably does, no tied
+      // use counts: one of a real value (the previous element of a set_indx
+      // chain) does free its register, but each element of a hoisted chain
+      // then costs one, which bounds the chains hoisted.
+      if (MO.isUndef() || MO.isTied())
+        continue;
+      if (const MachineInstr *Def = MRI->getVRegDef(Reg))
+        if (Def->isImplicitDef())
+          continue;
+#endif
       bool isKill = isOperandKill(MO, MRI);
       if (isNew && !isKill && ConsiderUnseenAsDef)
         // Haven't seen this, it must be a livein.
@@ -989,6 +1004,27 @@ MachineLICMImpl::calcRegisterCost(const MachineInstr *MI, bool ConsiderSeen,
   }
   return Cost;
 }
+
+#ifdef LLVM_TPC_COMPILER
+/// TargetInstrInfo::isTriviallyReMaterializable, except that a use of an
+/// IMPLICIT_DEF value does not count: almost every TPC instruction reads one
+/// as the tied income of its result, which reads nothing (LLVM 14, which
+/// Habana's compiler is built on, did not check virtual uses here at all).
+static bool isTriviallyRemat(const TargetInstrInfo *TII,
+                             const MachineRegisterInfo *MRI,
+                             const MachineInstr &MI) {
+  if (!TII->isReMaterializable(MI))
+    return false;
+  for (const MachineOperand &MO : MI.all_uses()) {
+    if (!MO.getReg().isVirtual() || MO.isUndef())
+      continue;
+    const MachineInstr *Def = MRI->getVRegDef(MO.getReg());
+    if (!Def || !Def->isImplicitDef())
+      return false;
+  }
+  return true;
+}
+#endif
 
 /// Return true if this machine instruction loads from global offset table or
 /// constant pool.
@@ -1269,8 +1305,12 @@ bool MachineLICMImpl::CanCauseHighRegPressure(
       return true;
 
     for (const auto &RP : BackTrace)
-      if (static_cast<int>(RP[Class]) + Weight >= Limit)
+      if (static_cast<int>(RP[Class]) + Weight >= Limit) {
+        LLVM_DEBUG(dbgs() << "\tHigh pressure: " << TRI->getRegPressureSetName(Class)
+                          << " " << RP[Class] << " + " << Weight
+                          << " >= " << Limit << "\n");
         return true;
+      }
   }
 
   return false;
@@ -1330,7 +1370,11 @@ bool MachineLICMImpl::IsProfitableToHoist(MachineInstr &MI,
 
   // Trivially rematerializable instructions should always be hoisted
   // providing the register allocator can just pull them down again when needed.
+#ifdef LLVM_TPC_COMPILER
+  if (isTriviallyRemat(TII, MRI, MI))
+#else
   if (TII->isTriviallyReMaterializable(MI))
+#endif
     return true;
 
   // FIXME: If there are long latency loop-invariant instructions inside the
@@ -1414,7 +1458,11 @@ bool MachineLICMImpl::IsProfitableToHoist(MachineInstr &MI,
 
   // High register pressure situation, only hoist if the instruction is going
   // to be remat'ed.
+#ifdef LLVM_TPC_COMPILER
+  if (!isTriviallyRemat(TII, MRI, MI) &&
+#else
   if (!TII->isTriviallyReMaterializable(MI) &&
+#endif
       !MI.isDereferenceableInvariantLoad()) {
     LLVM_DEBUG(dbgs() << "Can't remat / high reg-pressure: " << MI);
     return false;
