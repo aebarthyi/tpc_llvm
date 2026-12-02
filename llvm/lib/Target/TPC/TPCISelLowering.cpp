@@ -328,6 +328,10 @@ static SDValue helperExtractSubRegSDValue(unsigned subReg, const SDLoc &DL,
   setOperationAction(ISD::SELECT, MVT::i16, Custom);
   setOperationAction(ISD::SELECT, MVT::i32, Custom);
   setOperationAction(ISD::SELECT, MVT::v5i32, Custom);
+  // A predicate vector chosen by a scalar condition: a predicated MOV, as
+  // Habana's compiler does (a compare first for SELECT_CC).
+  setOperationAction(ISD::SELECT, MVT::v256i1, Custom);
+  setOperationAction(ISD::SELECT_CC, MVT::v256i1, Expand);
   setOperationAction(ISD::SELECT, MVT::v64i32, Custom);
   setOperationAction(ISD::SELECT, MVT::v64f32, Custom);
   setOperationAction(ISD::SELECT, MVT::v128i16, Custom);

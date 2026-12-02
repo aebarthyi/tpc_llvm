@@ -2198,6 +2198,10 @@ def : Pat<(i1 (cmoveinv i1:$src, i1:$pred, i1:$income)),
 def : Pat<(i1 (cmoveinv (i1 imm:$src), i1:$pred, i1:$income)),
           (i1 (MOVpip (CastToImm32 $src), (i32 0), $income, i1:$pred, (i1 1)))>;
 
+// A predicate vector chosen by a scalar condition (select on i1).
+def : Pat<(v256i1 (cmoveinv v256i1:$src, i1:$pred, v256i1:$income)),
+          (v256i1 (MOVmmp v256i1:$src, (i32 0), $income, i1:$pred, (i1 1)))>;
+
 foreach type = [f32, bf16, f16, f8_143, f8_152, i32, i16, i8] in {
   def : Pat<(type (cmove type:$src, i1:$pred)),
             (type (MOVssp type:$src, OpTypeForType<type>.V, (i32 0), (IMPLICIT_DEF), i1:$pred, (i1 0)))>;
