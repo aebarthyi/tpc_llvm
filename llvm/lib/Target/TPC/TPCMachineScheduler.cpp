@@ -103,6 +103,7 @@ public:
   void dumpDAG();
   RegisterPressure& getCurrRegPressure();
   int vectorsLiveThrough();
+  int liveThrough(function_ref<int(const TargetRegisterClass *)> Weight);
 };
 
 
@@ -477,6 +478,19 @@ bool TPCResourceModel::isResourceAvailable(SUnit *SU) {
 // Vector registers (a pair 2, a quad 4) of the virtual registers live across
 // the current region without being used in it.
 int TPCMachineScheduler::vectorsLiveThrough() {
+  return liveThrough([](const TargetRegisterClass *RC) {
+    return RC == &TPC::VRFRegClass   ? 1
+           : RC == &TPC::DRFRegClass ? 2
+           : RC == &TPC::ARFRegClass ? 4
+                                     : 0;
+  });
+}
+
+// The sum of Weight(class) over the virtual registers live across the
+// current region without being used in it. The register pressure tracker
+// counts only the registers a region uses.
+int TPCMachineScheduler::liveThrough(
+    function_ref<int(const TargetRegisterClass *)> Weight) {
   SmallSet<Register, 32> Used;
   for (MachineInstr &MI : *this) {
     for (const MachineOperand &MO : MI.operands())
@@ -499,11 +513,7 @@ int TPCMachineScheduler::vectorsLiveThrough() {
     Register Reg = Register::index2VirtReg(I);
     if (Used.count(Reg) || !LIS->hasInterval(Reg))
       continue;
-    const TargetRegisterClass *RC = MRI.getRegClass(Reg);
-    int W = RC == &TPC::VRFRegClass   ? 1
-            : RC == &TPC::DRFRegClass ? 2
-            : RC == &TPC::ARFRegClass ? 4
-                                      : 0;
+    int W = Weight(MRI.getRegClass(Reg));
     if (!W)
       continue;
     const LiveInterval &LI = LIS->getInterval(Reg);
@@ -958,19 +968,14 @@ void TPCSchedStrategy::initialize(ScheduleDAGMI *dag) {
       //dbgs() << "   MaxPressure[" << i << "] = " << MaxPressure[i] << "\n";
     }
 
-    liveInsADRF = 0;
-    const llvm::MachineFunction &MF = DAG->MF;
-    // const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
-    for (const auto &RegMaskPair : DAG->getTopRPTracker().getPressure().LiveInRegs) {
-      if (!RegMaskPair.VRegOrUnit.isVirtualReg())
-        continue;
-      Register Reg = RegMaskPair.VRegOrUnit.asVirtualReg();
-      const TargetRegisterClass* rClass = MF.getRegInfo().getRegClass(Reg);
-      if (rClass == &TPC::ADRFRegClass) {
-        liveInsADRF++;
-      }
-    }
-    //if(liveInsADRF) dbgs() << "BB#" << DAG->getBB()->getNumber() << " - liveInsADRF = " << liveInsADRF << "\n";
+    // The address registers live across the region without being used in
+    // it, which the top tracker does not count (it does count the live-ins
+    // the region uses): an address register cannot be spilled.
+    liveInsADRF = DAG->liveThrough([](const TargetRegisterClass *RC) {
+      return TPC::ADRFRegClass.hasSubClassEq(RC) ? 1 : 0;
+    });
+    LLVM_DEBUG(if (liveInsADRF) dbgs() << "ADRF live through region: "
+                                       << liveInsADRF << "\n");
   }
 }
 
