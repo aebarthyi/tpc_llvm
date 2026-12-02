@@ -33,6 +33,7 @@ set(embedded_files
   tpc-random.h
   tpc-math-exp.h
   tpc-math.h
+  tpc-int64.h
 )
 
 # Create files with embedded sources.

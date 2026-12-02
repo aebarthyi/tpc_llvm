@@ -94,6 +94,14 @@ static const char ContentOf_tpc_math[] = {
 static MemoryBuffer *BufferOf_tpc_math
     = MemoryBuffer::getMemBuffer(ContentOf_tpc_math, "tpc-math.h").release();
 
+static const char ContentOf_tpc_int64[] = {
+#include "tpc-int64.h.inc"
+  '\0'
+};
+
+static MemoryBuffer *BufferOf_tpc_int64
+    = MemoryBuffer::getMemBuffer(ContentOf_tpc_int64, "tpc-int64.h").release();
+
 static const CompilerInvocation::EmbeddedFile EmbeddedFiles[] = {
   CompilerInvocation::EmbeddedFile { "tpc-defs.h", BufferOf_tpc_defs },
   CompilerInvocation::EmbeddedFile { "tpc-reduction_functions_core.h", BufferOf_reduction },
@@ -103,7 +111,8 @@ static const CompilerInvocation::EmbeddedFile EmbeddedFiles[] = {
   CompilerInvocation::EmbeddedFile { "tpc-descriptor.h", BufferOf_tpc_descriptor, false },
   CompilerInvocation::EmbeddedFile { "tpc-random.h", BufferOf_tpc_random, false },
   CompilerInvocation::EmbeddedFile { "tpc-math-exp.h", BufferOf_tpc_math_exp, false },
-  CompilerInvocation::EmbeddedFile { "tpc-math.h", BufferOf_tpc_math, false }
+  CompilerInvocation::EmbeddedFile { "tpc-math.h", BufferOf_tpc_math, false },
+  CompilerInvocation::EmbeddedFile { "tpc-int64.h", BufferOf_tpc_int64, false }
 };
 
 ArrayRef<CompilerInvocation::EmbeddedFile> CompilerInvocation::getEmbeddedFiles() {

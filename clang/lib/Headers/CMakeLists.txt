@@ -45,6 +45,7 @@ set(core_files
   tpc-lane.h
   tpc-math-exp.h
   tpc-math.h
+  tpc-int64.h
   tpc-random.h
   tpc-reduce.h
   tpc-reduction_functions_core.h

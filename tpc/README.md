@@ -111,6 +111,11 @@ such inputs.
   `x >> n` with `n == 0` get the other half's bits ored in (`x << 0` has the
   high word `x.hi | x.lo`). The fork gives C's result. `long_ops_i64` uses no
   zero amount; `llvm/test/CodeGen/TPC/split-i64.ll` checks the fork's code.
+* **`s_u64_div` with a quotient of 2^41 or more.** Habana's library divides
+  with a float reciprocal and two corrections, which run out of precision:
+  `2^63 / 1` gives `0x7fffffffffe00001`. The fork's division is exact (and
+  gives Habana's results for a divisor of 0). `int64_div` keeps its quotients
+  below 2^40.
 * **`gaudi3`.** The fork's name for it is `doron1`, and it accepts both. The
   kernels run as `gaudi3`; compile parity builds the sources whose RUN lines name
   `doron1` or `gaudi3` with `-march=gaudi3`, since Habana's compiler has no

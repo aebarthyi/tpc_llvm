@@ -23,3 +23,4 @@
 #include "tpc-random.c"
 #include "tpc-math-exp.c"
 #include "tpc-math.c"
+#include "tpc-int64.c"

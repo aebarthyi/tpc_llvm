@@ -10,6 +10,9 @@
 #ifndef TPC_DEFS_H_INCLUDED
 #define TPC_DEFS_H_INCLUDED
 
+// long is 8 bytes, as in Habana's compiler, which defines this name too.
+typedef unsigned long ulong;
+
 // Standard vector types
 typedef unsigned char __attribute__((ext_vector_type(32)))
                       __attribute__((aligned(256)))           bool256;
