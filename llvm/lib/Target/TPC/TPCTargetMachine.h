@@ -223,6 +223,8 @@ FunctionPass *createTPCUnbranchPass();
 class TPCTargetMachine;
 ModulePass *createTPCSplitI64(const TPCTargetMachine *TM);
 FunctionPass *createTPCSelectorPreshaper();
+FunctionPass *createTPCSinkInvariantVectors();
+void initializeTPCSinkInvariantVectorsPass(PassRegistry &);
 FunctionPass *createTPCSingleUseScalarOptimizer();
 FunctionPass *createTPCSubregInitElimination();
 FunctionPass *createTPCPipelineRegs();

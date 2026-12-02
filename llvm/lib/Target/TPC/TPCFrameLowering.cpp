@@ -164,13 +164,13 @@ unsigned TPCFrameLowering::getSpillObject(int FrameIndex,
   if (TopFrame > MemLimit) {
     StringRef Msg = UsesVLM ? "Too many vector spills\n" : "Too many scalar spills\n";
     Function &F = MF.getFunction();
-    if (UsesVLM && F.hasFnAttribute(TPCSpillRetryAttr)) {
-      // clang generates the code again, scheduled for fewer registers.
-      F.addFnAttr(TPCSpillOverflowAttr);
-    } else if (!IgnoreMemOverflow) {
-      report_fatal_error(Msg, false);
-    } else {
+    if (IgnoreMemOverflow) {
       errs() << "Warning: " << Msg.str();
+    } else if (UsesVLM && F.hasFnAttribute(TPCSpillRetryAttr)) {
+      // clang generates the code again, for fewer vector registers.
+      F.addFnAttr(TPCSpillOverflowAttr);
+    } else {
+      report_fatal_error(Msg, false);
     }
   }
 

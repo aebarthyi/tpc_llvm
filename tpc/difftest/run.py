@@ -66,6 +66,10 @@ KNOWN_PARITY = {
     # An ll32 in local memory: Habana's compiler crashes (its globalizer has
     # no vector of i64); the baseline had no ll32.
     ("clang/test/RC99/regression/ll32-local.c", "gaudi2"): ("crash", "ok"),
+    # Vector spills that fit only with the loop invariant weights left in the
+    # loop: Habana's compiler and the baseline fail with "Too many vector
+    # spills".
+    ("clang/test/RC99/regression/vector-spill-retry-sink.c", "gaudi2"): ("error", "ok"),
     # 512-lane f8 conversions: Habana's compiler crashes, the fork converts
     # each half (the baseline asserted).
     **{(f"clang/test/RC99/Intrinsics/convert_to/{name}.c", arch): ("crash", "ok")

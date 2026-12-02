@@ -29,6 +29,7 @@
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/Register.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
+#include "llvm/Target/TPCClangInfo.h"
 #include "llvm/MC/MCRegisterInfo.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/MC/TargetRegistry.h"
@@ -3537,6 +3538,12 @@ bool TPCInstrInfo::isProfitableToHoist(MachineInstr &MI) const {
   if (MI.getOpcode() == TPC::MOVvip || MI.getOpcode() == TPC::MOV_ld_vip)
     return false;
 
+  // In the last spill retry of a kernel short of VLM, loop invariants stay
+  // next to their uses (TPCSinkInvariantVectors put the vectors there): a
+  // hoisted vector holds a register through the whole loop, and so does a
+  // hoisted index (input_norm_bf16 hoisted 236 IRF values, which spill).
+  if (MI.getMF()->getFunction().hasFnAttribute(TPCSinkInvariantsAttr))
+    return MI.isImplicitDef();
   return true;
 }
 

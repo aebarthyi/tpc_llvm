@@ -1316,9 +1316,10 @@ void EmitAssemblyHelper::RunCodegenPipelineLegacy(
 
 #ifdef LLVM_TPC_COMPILER
   // A kernel whose vector spills do not fit in the VLM its data leaves gets
-  // its code generated again, from a copy of the module made before, with
-  // every block scheduled within the vector registers (see TPCClangInfo.h);
-  // the first output is kept only if it fits.
+  // its code generated again from a copy of the module made before: with
+  // every block scheduled within the vector registers, then, if they still
+  // do not fit, also with its loop invariants left in the loops (see
+  // TPCClangInfo.h). An output is kept only if it fits, except the last.
   if (TargetTriple.getArch() == llvm::Triple::tpc && !DwoOS &&
       !PrintPipelinePasses) {
     auto Mark = [](llvm::Module &M, StringRef Attr) {
@@ -1326,20 +1327,38 @@ void EmitAssemblyHelper::RunCodegenPipelineLegacy(
         if (!F.isDeclaration())
           F.addFnAttr(Attr);
     };
-    std::unique_ptr<llvm::Module> Copy = CloneModule(*TheModule);
-    Mark(*TheModule, TPCSpillRetryAttr);
+    bool Failed = false;
+    auto Fits = [&](llvm::Module &M, SmallString<0> &Buf) {
+      raw_svector_ostream BufOS(Buf);
+      Mark(M, TPCSpillRetryAttr);
+      if (!Run(M, BufOS)) {
+        Failed = true;
+        return false;
+      }
+      return none_of(M, [](const Function &F) {
+        return F.hasFnAttribute(TPCSpillOverflowAttr);
+      });
+    };
+    std::unique_ptr<llvm::Module> Short = CloneModule(*TheModule);
     SmallString<0> Buf;
-    raw_svector_ostream BufOS(Buf);
-    if (!Run(*TheModule, BufOS))
-      return;
-    if (none_of(*TheModule, [](const Function &F) {
-          return F.hasFnAttribute(TPCSpillOverflowAttr);
-        })) {
+    if (Fits(*TheModule, Buf)) {
       *OS << Buf;
       return;
     }
-    Mark(*Copy, TPCShortOfVlmAttr);
-    Run(*Copy, *OS);
+    if (Failed)
+      return;
+    std::unique_ptr<llvm::Module> Sunk = CloneModule(*Short);
+    Mark(*Short, TPCShortOfVlmAttr);
+    Buf.clear();
+    if (Fits(*Short, Buf)) {
+      *OS << Buf;
+      return;
+    }
+    if (Failed)
+      return;
+    Mark(*Sunk, TPCShortOfVlmAttr);
+    Mark(*Sunk, TPCSinkInvariantsAttr);
+    Run(*Sunk, *OS);
     return;
   }
 #endif

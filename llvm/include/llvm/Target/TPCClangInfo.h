@@ -27,9 +27,13 @@ uint32_t computeTPCKernelHash(StringRef SourceFileName, StringRef SourceText);
 /// TPCSpillOverflowAttr instead of failing with "Too many vector spills", and
 /// clang generates code again from a copy of the module whose kernel has
 /// TPCShortOfVlmAttr, under which the machine scheduler keeps every block
-/// within the vector registers.
+/// within the vector registers. If they still do not fit, a last run adds
+/// TPCSinkInvariantsAttr, under which loop invariant vectors are computed
+/// next to their uses in the loop (TPCSinkInvariantVectors) and machine LICM
+/// hoists nothing.
 constexpr const char TPCSpillRetryAttr[] = "tpc-spill-retry";
 constexpr const char TPCSpillOverflowAttr[] = "tpc-spill-overflow";
+constexpr const char TPCSinkInvariantsAttr[] = "tpc-sink-invariants";
 constexpr const char TPCShortOfVlmAttr[] = "tpc-short-of-vlm";
 }
 

@@ -52,6 +52,7 @@ extern "C" void LLVMInitializeTPCTarget() {
   initializeTPCAddressRematPass(Registry);
   initializeTPCCarryDepsPass(Registry);
   initializeTPCSplitI64Pass(Registry);
+  initializeTPCSinkInvariantVectorsPass(Registry);
   initializeTPCLatencyResolverPass(Registry); // for -run-pass=tpclatresolver
 }
 
@@ -489,6 +490,7 @@ void TPCPassConfig::addPreEmitPass() {
 bool TPCPassConfig::addPreISel() {
   bool NoOpt = (getOptLevel() == CodeGenOptLevel::None);
   if (!NoOpt) {
+    addPass(createTPCSinkInvariantVectors());
     addPass(createTPCFMAoptPass());
     addPass(createTPCUnbranchPass());
   }
