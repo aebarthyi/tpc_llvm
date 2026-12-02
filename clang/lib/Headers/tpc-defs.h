@@ -20,10 +20,20 @@ typedef unsigned char __attribute__((ext_vector_type(16)))
                       __attribute__((aligned(256)))           bool128;
 typedef unsigned char __attribute__((ext_vector_type(8)))
                       __attribute__((aligned(256)))           bool64;
+// The predicate of 32 longs: the 8 bits of a long are equal.
+typedef unsigned char __attribute__((ext_vector_type(4)))
+                      __attribute__((aligned(256)))           bool32;
 
 typedef float         __attribute__((ext_vector_type(64)))    float64;
 typedef int           __attribute__((ext_vector_type(64)))    int64;
 typedef unsigned int  __attribute__((ext_vector_type(64)))    uint64;
+// 32 longs in one vector register: element K is lanes 2K (low word) and
+// 2K + 1 (high word) of an int64. As in Habana's compiler, only the functions
+// of tpc-int64.h (gaudi2), casts to and from the other vector types, loads,
+// stores and selects work on them.
+typedef long          __attribute__((ext_vector_type(32)))    ll32;
+typedef unsigned long __attribute__((ext_vector_type(32)))    ull32;
+typedef unsigned long __attribute__((ext_vector_type(32)))    ulong32;
 typedef short         __attribute__((ext_vector_type(128)))   short128;
 typedef unsigned short __attribute__((ext_vector_type(128)))  ushort128;
 typedef char          __attribute__((ext_vector_type(256)))   char256;

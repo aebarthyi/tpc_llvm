@@ -674,12 +674,13 @@ llvm::Type *CodeGenTypes::ConvertType(QualType T) {
     const auto *VT = cast<VectorType>(Ty);
 #ifdef LLVM_TPC_COMPILER
     if (getTarget().getTriple().getArch() == llvm::Triple::tpc) {
-      // Create v256i1 for bool256, bool128 and bool64.
+      // Create v256i1 for bool256, bool128, bool64 and bool32.
       if (VT->getElementType()->getAs<BuiltinType>()->getKind() == BuiltinType::UChar)
         switch (VT->getNumElements()) {
         case 32:
         case 16:
         case 8:
+        case 4:
           ResultType = llvm::FixedVectorType::get(llvm::Type::getInt1Ty(getLLVMContext()), 256);
           break;
         default:

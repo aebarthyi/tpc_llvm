@@ -15299,7 +15299,8 @@ static const TypeDescriptor PredefinedTypes[] = {
 
   { "bool256",                    TpcType::bool256,             0 },
   { "bool128",                    TpcType::bool128,             0 },
-  { "bool64",                     TpcType::bool64,              0 }
+  { "bool64",                     TpcType::bool64,              0 },
+  { "bool32",                     TpcType::bool32,              0 }
 };
 
 // Maps structure number (used in intrinsic descriptions) to type declaration.

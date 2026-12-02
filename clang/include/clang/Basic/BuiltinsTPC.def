@@ -84,8 +84,10 @@
 
 BUILTIN(to_bool128, "V16UcV32Uc", "nc")
 BUILTIN(to_bool64,  "V8UcV32Uc", "nc")
+BUILTIN(to_bool32,  "V4UcV32Uc", "nc")
 BUILTIN(from_bool128, "V32UcV16Uc", "nc")
 BUILTIN(from_bool64,  "V32UcV8Uc", "nc")
+BUILTIN(from_bool32,  "V32UcV4Uc", "nc")
 
 TARGET_BUILTIN(require_cpu_goya, "v", "", "goya")
 TARGET_BUILTIN(require_cpu_gaudi, "v", "", "gaudi")

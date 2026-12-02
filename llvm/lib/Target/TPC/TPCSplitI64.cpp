@@ -39,8 +39,17 @@
 // Not supported, with an error, where Habana's compiler crashes: conversions
 // between long and floating point, division or remainder by a constant that
 // is not a power of 2 (by a variable is a front-end error in both compilers),
-// atomics, and calls other than the intrinsics above. Vectors of i64 are not
-// split; their operations cannot be selected, in Habana's compiler as well.
+// atomics, and calls other than the intrinsics above.
+//
+// A vector of 32 longs (ll32, ull32) is one vector register. The pass makes
+// each such value a <64 x i32>, the low word of element K in lane 2K and the
+// high word in lane 2K + 1, which is its layout in memory: loads, stores,
+// phis, selects on a scalar condition, freezes, and, or, xor, and bitcasts,
+// which the vector functions of tpc-int64.h use to work on it as an int64.
+// Other operations on it are errors (Habana's compiler cannot select them),
+// except a constant whose elements are all equal, which becomes a select of
+// its two words on the lane number (as does an int64 constant of two values
+// in alternate lanes).
 //
 //===----------------------------------------------------------------------===//
 
@@ -49,6 +58,7 @@
 #include "TPCTargetMachine.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/InstructionSimplify.h"
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/InstIterator.h"
@@ -90,10 +100,19 @@ struct Halves {
 
 bool isI64(const Value *V) { return V->getType()->isIntegerTy(64); }
 
+// A vector of 32 i64, which becomes a <64 x i32>.
+bool isV64(const Type *T) {
+  auto *VT = dyn_cast<FixedVectorType>(T);
+  return VT && VT->getNumElements() == 32 &&
+         VT->getElementType()->isIntegerTy(64);
+}
+bool isV64(const Value *V) { return isV64(V->getType()); }
+
 bool touchesI64(const Instruction &I) {
-  if (isI64(&I))
+  auto Is64 = [](const Value *V) { return isI64(V) || isV64(V); };
+  if (Is64(&I))
     return true;
-  return any_of(I.operands(), [](const Use &U) { return isI64(U.get()); });
+  return any_of(I.operands(), [&](const Use &U) { return Is64(U.get()); });
 }
 
 // Whether I has a 64-bit value to split. Constant 64-bit operands of a
@@ -118,6 +137,12 @@ class Splitter {
   bool HasCarry, HasBorrow;
   DenseMap<Value *, Halves> Parts;
   SmallVector<std::tuple<PHINode *, PHINode *, PHINode *>, 4> Phis;
+  // A <64 x i32> for each <32 x i64>, and the phis to fill.
+  FixedVectorType *V64;
+  DenseMap<Value *, Value *> Vecs;
+  DenseMap<Constant *, Value *> WordPairs;
+  Instruction *EvenLanes = nullptr;
+  SmallVector<std::pair<PHINode *, PHINode *>, 4> VecPhis;
   SmallVector<Instruction *, 32> Dead;
   SmallVector<WeakTrackingVH, 64> New;
   IRBuilderCallbackInserter Inserter{
@@ -127,7 +152,7 @@ public:
   Splitter(Function &F, bool HasCarry, bool HasBorrow)
       : F(F), DL(F.getDataLayout()), Ctx(F.getContext()),
         I32(Type::getInt32Ty(F.getContext())), HasCarry(HasCarry),
-        HasBorrow(HasBorrow) {}
+        HasBorrow(HasBorrow), V64(FixedVectorType::get(I32, 64)) {}
 
   bool run();
 
@@ -138,6 +163,15 @@ private:
   void expandSwitch(SwitchInst &SI);
   void split(Instruction &I);
   bool splitCall(CallInst &CI, Builder &B);
+  void retype(Instruction &I);
+
+  Value *getVec(Value *V);
+  Value *wordPair(Constant *C);
+  bool replaceWordPairs(Instruction &I);
+  void setVec(Instruction &I, Value *New) {
+    Vecs[&I] = New;
+    Dead.push_back(&I);
+  }
 
   Halves get(Value *V);
   void set(Instruction &I, Value *Lo, Value *Hi) {
@@ -174,10 +208,12 @@ void Splitter::unsupported(Instruction &I, const Twine &What) {
   if (isI64(&I)) {
     Value *P = PoisonValue::get(I32);
     set(I, P, P);
+  } else if (isV64(&I)) {
+    setVec(I, PoisonValue::get(V64));
   } else if (I.isTerminator()) {
     // A ret of a long: the block keeps its terminator.
     for (Use &U : I.operands())
-      if (isI64(U.get()))
+      if (isI64(U.get()) || isV64(U.get()))
         U.set(PoisonValue::get(U.get()->getType()));
   } else {
     if (!I.getType()->isVoidTy())
@@ -209,6 +245,150 @@ Halves Splitter::get(Value *V) {
   }
   Parts[V] = H;
   return H;
+}
+
+Value *Splitter::getVec(Value *V) {
+  auto It = Vecs.find(V);
+  if (It != Vecs.end())
+    return It->second;
+  auto *C = dyn_cast<Constant>(V);
+  assert(C && "64-bit vector used before it is retyped");
+  auto *New = cast_or_null<Constant>(
+      ConstantFoldCastOperand(Instruction::BitCast, C, V64, DL));
+  Value *Vec = New ? wordPair(New) : nullptr;
+  if (!Vec) {
+    if (New && (isa<UndefValue>(New) || New->getSplatValue()))
+      Vec = New;
+    else {
+      Ctx.diagnose(DiagnosticInfoUnsupported(
+          F,
+          "A 64-bit integer vector constant with different elements is not "
+          "supported on this target"));
+      Vec = PoisonValue::get(V64);
+    }
+  }
+  Vecs[V] = Vec;
+  return Vec;
+}
+
+// SelectionDAG builds a <64 x i32> constant only of one value. A constant of
+// two values, one in the even lanes and one in the odd lanes (32 equal longs
+// whose words differ), is a select of the two on the lane number, made once
+// in the entry block; nullptr for any other constant.
+Value *Splitter::wordPair(Constant *C) {
+  if (C->getType() != V64 || C->getSplatValue())
+    return nullptr;
+  auto *E0 = dyn_cast_or_null<ConstantInt>(C->getAggregateElement(0u));
+  auto *E1 = dyn_cast_or_null<ConstantInt>(C->getAggregateElement(1u));
+  if (!E0 || !E1)
+    return nullptr;
+  for (unsigned K = 2; K < 64; ++K)
+    if (C->getAggregateElement(K) != (K % 2 ? E1 : E0))
+      return nullptr;
+  Value *&Pair = WordPairs[C];
+  if (Pair)
+    return Pair;
+  BasicBlock &Entry = F.getEntryBlock();
+  Builder B(Ctx, ConstantFolder(), Inserter);
+  if (!EvenLanes) {
+    B.SetInsertPoint(&Entry, Entry.getFirstInsertionPt());
+    Function *LaneId = Intrinsic::getOrInsertDeclaration(
+        F.getParent(), Intrinsic::tpc_read_lane_id, {V64, B.getInt1Ty()});
+    Value *Lane = B.CreateCall(
+        LaneId, {UndefValue::get(V64), B.getTrue(), B.getFalse()}, "lane");
+    EvenLanes = cast<Instruction>(B.CreateICmpEQ(
+        B.CreateAnd(Lane, B.CreateVectorSplat(64, B.getInt32(1))),
+        Constant::getNullValue(V64), "even"));
+  }
+  B.SetInsertPoint(EvenLanes->getNextNode());
+  Pair = B.CreateSelect(EvenLanes, B.CreateVectorSplat(64, E0),
+                        B.CreateVectorSplat(64, E1), "words");
+  return Pair;
+}
+
+// Replaces the <64 x i32> constant operands of I that are word pairs (also
+// those of an int64 written so, which SelectionDAG cannot build either).
+bool Splitter::replaceWordPairs(Instruction &I) {
+  bool Changed = false;
+  for (Use &U : I.operands()) {
+    auto *C = dyn_cast<Constant>(U.get());
+    if (!C || C->getType() != V64)
+      continue;
+    if (auto *CB = dyn_cast<CallBase>(&I))
+      if (CB->isArgOperand(&U) &&
+          CB->paramHasAttr(CB->getArgOperandNo(&U), Attribute::ImmArg))
+        continue;
+    if (Value *Pair = wordPair(C)) {
+      U.set(Pair);
+      Changed = true;
+    }
+  }
+  return Changed;
+}
+
+void Splitter::retype(Instruction &I) {
+  Builder B(Ctx, ConstantFolder(), Inserter);
+  B.SetInsertPoint(&I);
+  switch (I.getOpcode()) {
+  case Instruction::Load: {
+    auto &L = cast<LoadInst>(I);
+    if (!L.isSimple() && !L.isVolatile())
+      return unsupported(I, "An atomic 64-bit vector load");
+    setVec(I, B.CreateAlignedLoad(V64, L.getPointerOperand(), L.getAlign(),
+                                  L.isVolatile(), L.getName()));
+    return;
+  }
+  case Instruction::Store: {
+    auto &S = cast<StoreInst>(I);
+    if (!S.isSimple() && !S.isVolatile())
+      return unsupported(I, "An atomic 64-bit vector store");
+    B.CreateAlignedStore(getVec(S.getValueOperand()), S.getPointerOperand(),
+                         S.getAlign(), S.isVolatile());
+    Dead.push_back(&I);
+    return;
+  }
+  case Instruction::PHI: {
+    auto &P = cast<PHINode>(I);
+    PHINode *New = B.CreatePHI(V64, P.getNumIncomingValues(), P.getName());
+    VecPhis.push_back({&P, New});
+    setVec(I, New);
+    return;
+  }
+  case Instruction::Select: {
+    auto &S = cast<SelectInst>(I);
+    if (S.getCondition()->getType()->isVectorTy())
+      break;
+    setVec(I, B.CreateSelect(S.getCondition(), getVec(S.getTrueValue()),
+                             getVec(S.getFalseValue()), S.getName()));
+    return;
+  }
+  case Instruction::Freeze:
+    setVec(I, B.CreateFreeze(getVec(I.getOperand(0)), I.getName()));
+    return;
+  case Instruction::And:
+  case Instruction::Or:
+  case Instruction::Xor:
+    // Word by word; InstCombine moves such operations of an int64 view
+    // across its bitcast.
+    setVec(I, B.CreateBinOp(static_cast<Instruction::BinaryOps>(I.getOpcode()),
+                            getVec(I.getOperand(0)), getVec(I.getOperand(1)),
+                            I.getName()));
+    return;
+  case Instruction::BitCast: {
+    Value *Src = I.getOperand(0);
+    if (isV64(&I)) {
+      if (isV64(Src))
+        return setVec(I, getVec(Src));
+      return setVec(I, B.CreateBitCast(Src, V64, I.getName()));
+    }
+    replace(I, B.CreateBitCast(getVec(Src), I.getType(), I.getName()));
+    return;
+  }
+  default:
+    break;
+  }
+  unsupported(I, Twine("The 64-bit integer vector operation '") +
+                     I.getOpcodeName() + "'");
 }
 
 Value *Splitter::mulHigh(Builder &B, Value *A, Value *C, bool Signed) {
@@ -566,6 +746,10 @@ bool Splitter::splitCall(CallInst &CI, Builder &B) {
 }
 
 void Splitter::split(Instruction &I) {
+  if (isV64(&I) || any_of(I.operands(), [](const Use &U) {
+        return isV64(U.get());
+      }))
+    return retype(I);
   Builder B(Ctx, ConstantFolder(), Inserter);
   B.SetInsertPoint(&I);
   unsigned Op = I.getOpcode();
@@ -741,10 +925,25 @@ void Splitter::split(Instruction &I) {
 
 bool Splitter::run() {
   bool Any = any_of(F.args(), [](const Argument &A) { return isI64(&A); });
+  // A 64-bit vector argument of a function nothing calls (every function
+  // but the kernel is inlined): its uses take the bitcast of it.
+  for (Argument &A : F.args())
+    if (isV64(&A) && !A.use_empty()) {
+      BasicBlock &Entry = F.getEntryBlock();
+      Builder B(Ctx, ConstantFolder(), Inserter);
+      B.SetInsertPoint(&Entry, Entry.getFirstInsertionPt());
+      Vecs[&A] = B.CreateBitCast(&A, V64, A.getName());
+      Any = true;
+    }
   for (Instruction &I : instructions(F))
     Any = Any || needsSplit(I);
+  // The selects go into the entry block: the walk takes a copy.
+  bool Pairs = false;
+  for (Instruction *I : SmallVector<Instruction *, 64>(
+           llvm::make_pointer_range(instructions(F))))
+    Pairs |= replaceWordPairs(*I);
   if (!Any)
-    return false;
+    return Pairs;
 
   removeUnreachableBlocks(F);
 
@@ -769,6 +968,10 @@ bool Splitter::run() {
       Lo->addIncoming(H.Lo, Old->getIncomingBlock(K));
       Hi->addIncoming(H.Hi, Old->getIncomingBlock(K));
     }
+  for (auto &[Old, New] : VecPhis)
+    for (unsigned K = 0, E = Old->getNumIncomingValues(); K < E; ++K)
+      New->addIncoming(getVec(Old->getIncomingValue(K)),
+                       Old->getIncomingBlock(K));
 
   for (Instruction *I : Dead)
     if (!I->getType()->isVoidTy())
@@ -802,6 +1005,13 @@ bool Splitter::run() {
 // new function, or F if it has no i64 argument. The body uses the halves
 // joined into an i64, which the splitting folds away.
 static Function *splitArguments(Function &F) {
+  if (!F.use_empty() &&
+      (isV64(F.getReturnType()) ||
+       any_of(F.args(), [](const Argument &A) { return isV64(&A); })))
+    reportFatalUsageError("function '" + F.getName() +
+                          "' is not inlined and has a 64-bit integer vector "
+                          "argument or result, which is not supported on "
+                          "this target");
   if (none_of(F.args(), [](const Argument &A) { return isI64(&A); }))
     return &F;
   // A function that is still called (every function but the kernel is

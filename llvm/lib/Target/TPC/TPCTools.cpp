@@ -54,6 +54,9 @@ bool isTpcVectorType(const Type *Ty) {
         return Sz == 256 || Sz == 512;
       if (IT->getBitWidth() == 1)
         return Sz == 256;
+      // ll32, ull32: TPCSplitI64 makes them <64 x i32>.
+      if (IT->getBitWidth() == 64)
+        return Sz == 32;
     }
     llvm_unreachable("Unsupported vector type");
   }

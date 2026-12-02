@@ -140,6 +140,16 @@ bool isTpcVectorType(QualType T, bool InVectMem) {
           (BT->getKind() == BuiltinType::Kind::UChar ||
            BT->getKind() == BuiltinType::Kind::Char_U))
         return true;
+      // bool32, the predicate of 64-bit elements.
+      if (VT->getNumElements() == 4 &&
+          (BT->getKind() == BuiltinType::Kind::UChar ||
+           BT->getKind() == BuiltinType::Kind::Char_U))
+        return true;
+      // ll32 and ull32: 32 longs, one vector register.
+      if (VT->getNumElements() == 32 &&
+          (BT->getKind() == BuiltinType::Kind::Long ||
+           BT->getKind() == BuiltinType::Kind::ULong))
+        return true;
       if (VT->getNumElements() == 5 && !InVectMem &&
           BT->getKind() == BuiltinType::Kind::Int)
         return true;
@@ -306,7 +316,8 @@ class RC99Scanner : public RecursiveASTVisitor<RC99Scanner> {
     QualType CTy = Ty.getCanonicalType();
     return CTy == SemaRef.getASTContext().getTpcType(TpcType::bool256) ||
            CTy == SemaRef.getASTContext().getTpcType(TpcType::bool128) ||
-           CTy == SemaRef.getASTContext().getTpcType(TpcType::bool64);
+           CTy == SemaRef.getASTContext().getTpcType(TpcType::bool64) ||
+           CTy == SemaRef.getASTContext().getTpcType(TpcType::bool32);
   }
 
   bool checkNonZeroElement(QualType TargetType,Expr *E, bool MultiElts) {

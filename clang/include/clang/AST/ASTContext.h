@@ -583,6 +583,7 @@ public:
     bool256,
     bool128,
     bool64,
+    bool32,
     float128,
     float256,
     bfloat256,

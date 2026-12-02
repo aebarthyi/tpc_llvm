@@ -374,7 +374,8 @@ static llvm::Value *emitPredicate(CodeGenFunction *CGF, const Expr *Pred) {
   if (Pred->getType()->isVectorType()) {
     unsigned NumElements = Pred->getType()->getAs<clang::VectorType>()->getNumElements();
     (void)NumElements;
-    assert(NumElements == 32 || NumElements == 16 || NumElements == 8);
+    assert(NumElements == 32 || NumElements == 16 || NumElements == 8 ||
+           NumElements == 4);
     assert(Pred->getType()->getAs<clang::VectorType>()->getElementType()->isUnsignedIntegerType());
     assert(Pred->getType()->getAs<clang::VectorType>()->getElementType()->isCharType());
     llvm::Value *V = CGF->EmitScalarExpr(Pred);
@@ -6408,9 +6409,11 @@ Value *CodeGenFunction::EmitTPCBuiltinExpr(unsigned BuiltinID, const CallExpr *E
   switch (BuiltinID) {
   case TPC::BIto_bool128:
   case TPC::BIto_bool64:
+  case TPC::BIto_bool32:
     return emitPredicate(this, E->getArg(0));
   case TPC::BIfrom_bool128:
   case TPC::BIfrom_bool64:
+  case TPC::BIfrom_bool32:
     return emitPredicate(this, E->getArg(0));
 
   case TPC::BIrequire_cpu_goya:
