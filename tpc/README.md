@@ -116,6 +116,20 @@ such inputs.
   `2^63 / 1` gives `0x7fffffffffe00001`. The fork's division is exact (and
   gives Habana's results for a divisor of 0). `int64_div` keeps its quotients
   below 2^40.
+* **`v_u64_sub_b` with the predicate off.** Habana's library predicates only
+  the subtraction of the words, not that of the borrow, so it returns the
+  income minus the borrow of `a - b`. The fork returns the income.
+  `int64_vec_arith` subtracts 0 there.
+* **`v_u64_shl_vb` and `v_u64_shr_vb` by 0.** As for a scalar `long`, the
+  bits that cross between the words are shifted by 32 minus the amount, so
+  Habana's library ors the low word into the high word (left) or the high word
+  into the low word (right). The fork returns `a`. `int64_vec_shift` uses
+  amounts of 1 to 63.
+* **`ll32` and `ull32` in memory.** Habana's compiler crashes on a vector of
+  32 longs in local memory, which every vector function of `tpc-int64.h` has
+  at `-O0`, and on some combinations at `-O2`. The `int64_vec_*` kernels keep
+  their values in `uint64` variables and are SKIPped at `-O0`; the fork's `-O0`
+  code of each function was checked against its `-O2` code.
 * **`gaudi3`.** The fork's name for it is `doron1`, and it accepts both. The
   kernels run as `gaudi3`; compile parity builds the sources whose RUN lines name
   `doron1` or `gaudi3` with `-march=gaudi3`, since Habana's compiler has no
