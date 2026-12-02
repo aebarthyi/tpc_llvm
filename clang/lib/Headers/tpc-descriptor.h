@@ -53,6 +53,16 @@ unsigned config_add_one_dim(unsigned configuration);
 // Swap the size and stride of dims d0 and d1. The last dim becomes d0 when it
 // was d1 and stays d0 when it was d0, as in Habana's library.
 void transpose_tensor_2_dims(tensor t, unsigned d0, unsigned d1);
+
+// Size and stride of a dim with more than 32 bits: a size has 17 more bits in
+// bits 15-31 of the dim's word at 0x3c, a stride 12 more bits in bits 0-11.
+// A set writes bits 32-43 of the value to bits 0-11 of that word and clears
+// the rest of it, for a size too, as in Habana's library (so a size set
+// above 32 bits does not read back).
+long get_long_dim_size(int a, unsigned int dim);
+long get_long_dim_stride(int a, unsigned int dim);
+void set_long_dim_size(int a, unsigned int dim, long val);
+void set_long_dim_stride(int a, unsigned int dim, long val);
 __global void *gen_addr_b(int5 inx, signed char tensor, int switches,
                            __global void *income, bool predicate,
                            bool polarity);

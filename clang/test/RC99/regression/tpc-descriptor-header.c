@@ -4,7 +4,6 @@
 // tpc-descriptor.h, which tpc-special.h includes: tensor-descriptor accessors and shuffle maps.
 // Every function is declared on gaudi2 and on no other target yet;
 // tpc/difftest checks their results against Habana's compiler.
-// get/set_long_dim_size/stride wait for a 64-bit long.
 
 typedef __typeof__(config_add_one_dim) t0;
 typedef __typeof__(gen_addr_b) t1;
@@ -27,6 +26,10 @@ typedef __typeof__(gen_shuffle_map_32bit_nolut) t17;
 typedef __typeof__(gen_shuffle_map_8bit_nolut) t18;
 typedef __typeof__(gnrt_switch_even_and_odd_elements_dg_ptrn_16bit) t19;
 typedef __typeof__(gnrt_switch_even_and_odd_elements_dg_ptrn_32bit) t20;
+typedef __typeof__(get_long_dim_size) t21;
+typedef __typeof__(get_long_dim_stride) t22;
+typedef __typeof__(set_long_dim_size) t23;
+typedef __typeof__(set_long_dim_stride) t24;
 
 void main() {}
 

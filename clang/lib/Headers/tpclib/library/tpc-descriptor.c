@@ -84,6 +84,32 @@ __attribute__((always_inline)) void transpose_tensor_2_dims(tensor t, unsigned d
   set_tensor_last_dim(t, last);
 }
 
+/////////////////////////////////// LONG SIZE / STRIDE ////////////////////////////////////////////
+
+#define __TPC_SIZE_STRIDE_HIGH(a, dim) (__TPC_DESC(a, __TPC_DESC_SIZE_STRIDE_HIGH) + (dim) * 4U)
+
+__attribute__((always_inline)) long get_long_dim_size(int a, unsigned int dim) {
+  const unsigned long high = s_u32_ld_l(__TPC_SIZE_STRIDE_HIGH(a, dim), SW_MMIO) >> 15;
+  return (long)((high << 32) | get_dim_size(a, dim));
+}
+
+__attribute__((always_inline)) long get_long_dim_stride(int a, unsigned int dim) {
+  const unsigned long high = s_u32_ld_l(__TPC_SIZE_STRIDE_HIGH(a, dim), SW_MMIO) & 0xfffU;
+  return (long)((high << 32) | get_dim_stride(a, dim));
+}
+
+__attribute__((always_inline)) void set_long_dim_size(int a, unsigned int dim, long val) {
+  set_dim_size(a, dim, (unsigned)val);
+  s_u32_st_l(__TPC_SIZE_STRIDE_HIGH(a, dim), (unsigned)((unsigned long)val >> 32) & 0xfffU, SW_MMIO);
+}
+
+__attribute__((always_inline)) void set_long_dim_stride(int a, unsigned int dim, long val) {
+  set_dim_stride(a, dim, (unsigned)val);
+  s_u32_st_l(__TPC_SIZE_STRIDE_HIGH(a, dim), (unsigned)((unsigned long)val >> 32) & 0xfffU, SW_MMIO);
+}
+
+#undef __TPC_SIZE_STRIDE_HIGH
+
 /////////////////////////////////// GEN_ADDR_B ////////////////////////////////////////////////////
 
 // The address of element (2 * inx[0], inx[1], ...) of a tensor, for 64-bit
