@@ -2848,6 +2848,7 @@ static Value *emit_CONVERT(CodeGenFunction *CGF, unsigned IntrinsicID,
   case TPC::BIs_convert_i8_to_u8:
   case TPC::BIs_convert_u8_to_f32:
   case TPC::BIs_convert_u8_to_bf16:
+  case TPC::BIs_convert_u8_to_f16:
   case TPC::BIs_convert_u8_to_i32:
   case TPC::BIs_convert_u8_to_u32:
   case TPC::BIs_convert_u8_to_i16:
@@ -3625,7 +3626,8 @@ static Value *emit_ST_G_INC(CodeGenFunction *CGF, unsigned BuiltinID,
     ValueSize = 8;
   } else {
     Val = CGF->EmitScalarExpr(E->getArg(1));
-    ValueSize = Val->getType()->getScalarSizeInBits() / CHAR_BIT;
+    // A bool takes a byte, as in emit_LD_G_INC.
+    ValueSize = divideCeil(Val->getType()->getScalarSizeInBits(), CHAR_BIT);
   }
 
   // Determine increment value.
@@ -4896,13 +4898,15 @@ static Value *emit_XOR(CodeGenFunction *CGF, unsigned BuiltinID,
 
 
 // bool64 v_f32_cmp_eq_vb (float64 a, float64 b, int switches, bool64 income, bool64 predicate, bool polarity);
+// bool i_i32_cmp_eq(int5 a, int5 b, int dimmask, int switches, bool income, bool predicate, bool polarity);
 //
-static Value *emit_CMP(CodeGenFunction *CGF, unsigned BuiltinID, const CallExpr *E, unsigned IntrinsicID) {
+static Value *emit_CMP(CodeGenFunction *CGF, unsigned BuiltinID, const CallExpr *E,
+                       unsigned IntrinsicID, unsigned IntrinsicMaskID) {
   const unsigned NumArgs = E->getNumArgs();
-  assert(NumArgs == 6);
   const unsigned Src1OpNum = 0;
   const unsigned Src2OpNum = 1;
   const unsigned SwOpNum = NumArgs - 4;
+  const unsigned DimMaskOpNum = 2;
   const unsigned IncomeOpNum = NumArgs - 3;
   const unsigned PredOpNum = NumArgs - 2;
   const unsigned PolarityOpNum = NumArgs -1;
@@ -4910,6 +4914,15 @@ static Value *emit_CMP(CodeGenFunction *CGF, unsigned BuiltinID, const CallExpr 
   // Result type.
   unsigned Multiplicity;
   llvm::Type *ResultTy = getIRType(CGF, E->getType(), Multiplicity);
+
+  // An int5 comparison also takes a dimension mask.
+  unsigned Mult;
+  llvm::Type *SrcTy = getIRType(CGF, E->getArg(Src1OpNum)->getType(), Mult);
+  const bool IRFOp = SrcTy->isVectorTy() &&
+                     cast<FixedVectorType>(SrcTy)->getNumElements() == 5;
+  assert(NumArgs == (IRFOp ? 7u : 6u));
+  if (IRFOp)
+    IntrinsicID = IntrinsicMaskID;
 
   // Determine switches.
   Expr::EvalResult ResVal;
@@ -4939,6 +4952,14 @@ static Value *emit_CMP(CodeGenFunction *CGF, unsigned BuiltinID, const CallExpr 
     Income = emitOperand(CGF, E->getArg(IncomeOpNum));
   }
 
+  if (IRFOp) {
+    Function *Callee = CGF->CGM.getIntrinsic(IntrinsicID,
+                                             { Src1->getType(), Src2->getType() });
+    Value *DimMask = CGF->EmitScalarExpr(E->getArg(DimMaskOpNum));
+    return CGF->Builder.CreateCall(Callee,
+        {Src1, Src2, DimMask, DT, SwitchSet, Income, Predicate, Polarity});
+  }
+
   Function *Callee = CGF->CGM.getIntrinsic(IntrinsicID,
                                            { ResultTy,
                                              Src1->getType(),
@@ -4952,37 +4973,43 @@ static Value *emit_CMP(CodeGenFunction *CGF, unsigned BuiltinID, const CallExpr 
 static Value *emit_CMP_EQ(CodeGenFunction *CGF, unsigned BuiltinID,
                           const CallExpr *E, ReturnValueSlot ReturnValue,
                           llvm::Triple::ArchType Arch) {
-  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_eq);
+  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_eq,
+                  Intrinsic::tpc_cmp_eq_mask);
 }
 
 static Value *emit_CMP_NEQ(CodeGenFunction *CGF, unsigned BuiltinID,
                            const CallExpr *E, ReturnValueSlot ReturnValue,
                            llvm::Triple::ArchType Arch) {
-  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_neq);
+  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_neq,
+                  Intrinsic::tpc_cmp_neq_mask);
 }
 
 static Value *emit_CMP_LESS(CodeGenFunction *CGF, unsigned BuiltinID,
                             const CallExpr *E, ReturnValueSlot ReturnValue,
                             llvm::Triple::ArchType Arch) {
-  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_less);
+  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_less,
+                  Intrinsic::tpc_cmp_less_mask);
 }
 
 static Value *emit_CMP_LEQ(CodeGenFunction *CGF, unsigned BuiltinID,
                            const CallExpr *E, ReturnValueSlot ReturnValue,
                            llvm::Triple::ArchType Arch) {
-  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_leq);
+  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_leq,
+                  Intrinsic::tpc_cmp_leq_mask);
 }
 
 static Value *emit_CMP_GRT(CodeGenFunction *CGF, unsigned BuiltinID,
                            const CallExpr *E, ReturnValueSlot ReturnValue,
                            llvm::Triple::ArchType Arch) {
-  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_grt);
+  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_grt,
+                  Intrinsic::tpc_cmp_grt_mask);
 }
 
 static Value *emit_CMP_GEQ(CodeGenFunction *CGF, unsigned BuiltinID,
                            const CallExpr *E, ReturnValueSlot ReturnValue,
                            llvm::Triple::ArchType Arch) {
-  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_geq);
+  return emit_CMP(CGF, BuiltinID, E, Intrinsic::tpc_cmp_geq,
+                  Intrinsic::tpc_cmp_geq_mask);
 }
 
 
@@ -6579,6 +6606,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIs_f8_ld_g:
   case TPC::BIs_h8_ld_g:
   case TPC::BIs_i1_ld_g:
+  case TPC::BIv_i1_ld_g:
   case TPC::BIv_f32_ld_g:
   case TPC::BIv_bf16_ld_g:
   case TPC::BIv_f16_ld_g:
@@ -6593,6 +6621,8 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_f8_ld_g_vb:
   case TPC::BIv_h8_ld_g_vb:
   case TPC::BIv_f32_ld_g_vb:
+  case TPC::BIv_bf16_ld_g_vb:
+  case TPC::BIv_f16_ld_g_vb:
   case TPC::BIv_i32_ld_g_vb:
   case TPC::BIv_u32_ld_g_vb:
   case TPC::BIv_i16_ld_g_vb:
@@ -8426,6 +8456,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_cmp_eq_b:
   case TPC::BIv_i8_cmp_eq_b:
   case TPC::BIv_u8_cmp_eq_b:
+  case TPC::BIi_i32_cmp_eq:
     return emit_CMP_EQ(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIs_f32_cmp_neq:
@@ -8463,6 +8494,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_cmp_neq_b:
   case TPC::BIv_i8_cmp_neq_b:
   case TPC::BIv_u8_cmp_neq_b:
+  case TPC::BIi_i32_cmp_neq:
     return emit_CMP_NEQ(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIs_f32_cmp_less:
@@ -8500,6 +8532,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_cmp_less_b:
   case TPC::BIv_i8_cmp_less_b:
   case TPC::BIv_u8_cmp_less_b:
+  case TPC::BIi_i32_cmp_less:
     return emit_CMP_LESS(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIs_f32_cmp_leq:
@@ -8537,6 +8570,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_cmp_leq_b:
   case TPC::BIv_i8_cmp_leq_b:
   case TPC::BIv_u8_cmp_leq_b:
+  case TPC::BIi_i32_cmp_leq:
     return emit_CMP_LEQ(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIs_f32_cmp_grt:
@@ -8574,6 +8608,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_cmp_grt_b:
   case TPC::BIv_i8_cmp_grt_b:
   case TPC::BIv_u8_cmp_grt_b:
+  case TPC::BIi_i32_cmp_grt:
     return emit_CMP_GRT(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIs_f32_cmp_geq:
@@ -8611,6 +8646,7 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_cmp_geq_b:
   case TPC::BIv_i8_cmp_geq_b:
   case TPC::BIv_u8_cmp_geq_b:
+  case TPC::BIi_i32_cmp_geq:
     return emit_CMP_GEQ(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIevent:

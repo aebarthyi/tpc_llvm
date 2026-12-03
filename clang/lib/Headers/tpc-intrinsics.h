@@ -1240,7 +1240,7 @@ bool256 v_u8_cmp_eq_b(uchar256 a, uchar256 b, int switches=0, bool256 income={},
 #endif
 /// @{
 #if defined(__greco_plus__)
-bool i_i32_cmp_eq(int5 a, int5 b, int dimmask, bool income, bool predicate=1, bool polarity=0);
+bool i_i32_cmp_eq(int5 a, int5 b, int dimmask, int switches=0, bool income={}, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -1328,7 +1328,7 @@ bool256 v_u8_cmp_geq_b(uchar256 a, uchar256 b, int switches=0, bool256 income={}
 #endif
 /// @{
 #if defined(__greco_plus__)
-bool i_i32_cmp_geq(int5 a, int5 b, int dimmask, bool income, bool predicate=1, bool polarity=0);
+bool i_i32_cmp_geq(int5 a, int5 b, int dimmask, int switches=0, bool income={}, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -1416,7 +1416,7 @@ bool256 v_u8_cmp_grt_b(uchar256 a, uchar256 b, int switches=0, bool256 income={}
 #endif
 /// @{
 #if defined(__greco_plus__)
-bool i_i32_cmp_grt(int5 a, int5 b, int dimmask, bool income, bool predicate=1, bool polarity=0);
+bool i_i32_cmp_grt(int5 a, int5 b, int dimmask, int switches=0, bool income={}, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -1505,7 +1505,7 @@ bool256 v_u8_cmp_leq_b(uchar256 a, uchar256 b, int switches=0, bool256 income={}
 #endif
 /// @{
 #if defined(__greco_plus__)
-bool i_i32_cmp_leq(int5 a, int5 b, int dimmask, bool income, bool predicate=1, bool polarity=0);
+bool i_i32_cmp_leq(int5 a, int5 b, int dimmask, int switches=0, bool income={}, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -1593,7 +1593,7 @@ bool256 v_u8_cmp_less_b(uchar256 a, uchar256 b, int switches=0, bool256 income={
 #endif
 /// @{
 #if defined(__greco_plus__)
-bool i_i32_cmp_less(int5 a, int5 b, int dimmask, bool income, bool predicate=1, bool polarity=0);
+bool i_i32_cmp_less(int5 a, int5 b, int dimmask, int switches=0, bool income={}, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -1681,7 +1681,7 @@ bool256 v_u8_cmp_neq_b(uchar256 a, uchar256 b, int switches=0, bool256 income={}
 #endif
 /// @{
 #if defined(__greco_plus__)
-bool i_i32_cmp_neq(int5 a, int5 b, int dimmask, bool income, bool predicate=1, bool polarity=0);
+bool i_i32_cmp_neq(int5 a, int5 b, int dimmask, int switches=0, bool income={}, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -10942,7 +10942,7 @@ float s_f32_xor(float a, float b, int switches=0, float income={}, bool predicat
 bf16 s_bf16_xor(bf16 a, bf16 b, int switches=0, bf16 income={}, bool predicate=1, bool polarity=0);
 #endif
 #if defined(__greco_plus__)
-half s_f16_xor(half a, half b, int switches=0, bf16 income={}, bool predicate=1, bool polarity=0);
+half s_f16_xor(half a, half b, int switches=0, half income={}, bool predicate=1, bool polarity=0);
 #endif
 #if defined(__gaudi2_plus__)
 minifloat s_f8_xor(minifloat a, minifloat b, int switches=0, minifloat income={}, bool predicate=1, bool polarity=0);

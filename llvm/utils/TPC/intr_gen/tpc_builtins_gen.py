@@ -113,7 +113,7 @@ clang_type_codes = {
     "__global float **": "f*3*",
     "__global bf16 **": "y*3*",
     "__global half **": "h*3*",
-    "__global minifloat **": "q*3*",
+    "__global minifloat **": "g*3*",
     "__global minihalf **": "k*3*",
     "__global int32_t **": "i*3*",
     "__global uint32_t **": "Ui*3*",
