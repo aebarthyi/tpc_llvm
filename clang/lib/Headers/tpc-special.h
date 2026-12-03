@@ -375,6 +375,8 @@ typedef enum _e_tnsr_dt_location {
     unsigned char  : printf_uc(x, y),   \
     _Float8_143    : printf_f8(x,y),    \
     _Float8_152    : printf_h8(x,y),    \
+    long           : printf_l(x,y),     \
+    unsigned long  : printf_ul(x,y),    \
     default        : printf_st(x))
 #elif  defined(__gaudib__) || defined(__greco__)
 #define printf_2(x, y)                  \

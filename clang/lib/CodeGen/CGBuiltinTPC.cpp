@@ -6229,6 +6229,7 @@ static Value *emit_READ_LANE_ID(CodeGenFunction *CGF, unsigned BuiltinID,
 
 // ----- Printf Tensor support
 #define PRINTF_START_MARKER 0xcdcdcdcd
+#define PRINTF_START_MARKER_64 0xabababab
 #define PRINTF_END_MARKER   0xffffffff
 
 static llvm::Value *PrintIndexMetadata;
@@ -6565,6 +6566,24 @@ Value *CodeGenFunction::EmitTPCBuiltinExpr(unsigned BuiltinID, const CallExpr *E
       StoreValue(X1, this);
       shiftPrintf1stdim(this); // write and shift printf_index
     }
+    StoreString(Str, this);
+    StoreElement(PRINTF_END_MARKER, this);
+    return Builder.getTrue();
+  }
+  case TPC::BIprintf_l:
+  case TPC::BIprintf_ul: {
+    // As Habana's: a 64-bit value has its own start marker and takes two
+    // words, the high one first.
+    UsePrintf = true;
+    StringRef Str =
+        cast<clang::StringLiteral>(E->getArg(0)->IgnoreParenImpCasts())
+            ->getString();
+    Value *X1 = EmitScalarExpr(E->getArg(1));
+    StoreElement(PRINTF_START_MARKER_64, this);
+    StoreValue(Builder.CreateTrunc(Builder.CreateLShr(X1, 32), Int32Ty), this);
+    shiftPrintf1stdim(this);
+    StoreValue(Builder.CreateTrunc(X1, Int32Ty), this);
+    shiftPrintf1stdim(this);
     StoreString(Str, this);
     StoreElement(PRINTF_END_MARKER, this);
     return Builder.getTrue();

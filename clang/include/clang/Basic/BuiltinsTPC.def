@@ -101,6 +101,8 @@ BUILTIN(get_index_space_size, "V5i", "")
 
 BUILTIN(printf_i, "vcC*i", "")
 BUILTIN(printf_ui, "vcC*Ui", "")
+BUILTIN(printf_l, "vcC*Li", "")
+BUILTIN(printf_ul, "vcC*ULi", "")
 BUILTIN(printf_f8, "vcC*g", "")
 BUILTIN(printf_h8, "vcC*k", "")
 BUILTIN(printf_bf, "vcC*y", "")
