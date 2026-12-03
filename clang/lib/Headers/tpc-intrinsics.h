@@ -1833,7 +1833,7 @@ bf16 s_convert_i16_to_bf16(int16_t src, int switches=0, bf16 income={}, bool pre
 #endif
 #if defined(__greco_plus__)
 half s_convert_i16_to_f16(int16_t src, int switches=0, half income={}, bool predicate=1, bool polarity=0);
-half s_convert_i8_to_f16(uint8_t src, int switches=0, half income={}, bool predicate=1, bool polarity=0);
+half s_convert_i8_to_f16(int8_t src, int switches=0, half income={}, bool predicate=1, bool polarity=0);
 #endif
 #if defined(__gaudi2_plus__)
 int8_t s_convert_i16_to_i8(int16_t src, int switches=0, int8_t income={}, bool predicate=1, bool polarity=0);
@@ -1847,7 +1847,7 @@ int16_t s_convert_i8_to_i16(int8_t src, int switches=0, int16_t income={}, bool 
 uint16_t s_convert_i8_to_u16(int8_t src, int switches=0, uint16_t income={}, bool predicate=1, bool polarity=0);
 uint8_t s_convert_i8_to_u8(int8_t src, int switches=0, uint8_t income={}, bool predicate=1, bool polarity=0);
 #if defined(__gaudi_plus__)
-bf16 s_convert_i8_to_bf16(uint8_t src, int switches=0, bf16 income={}, bool predicate=1, bool polarity=0);
+bf16 s_convert_i8_to_bf16(int8_t src, int switches=0, bf16 income={}, bool predicate=1, bool polarity=0);
 #endif
 #if defined(__gaudi2_plus__)
 minifloat s_convert_i8_to_f8(int8_t src, int switches=0, minifloat income={}, bool predicate=1, bool polarity=0);
