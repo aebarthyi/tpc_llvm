@@ -1635,6 +1635,14 @@ static TPCLatencyEvaluation::OperandID getOperandId(const TPCSubtarget &Subtarge
           (TPCII::isStoreInst(MC) && TPCII::getSlotOpCode(MC) == TPCII::stSET_INDX))
         return TPCLatencyEvaluation::OperandID::e_dst;
 
+      // LD_G to IRF writes the DIM_MASK lanes and keeps the others, merged at
+      // the write as for SET_INDX: the income is not read. Taken as SRC_A it
+      // found no entry in the latencies DB and got the default latency (7);
+      // on the gaudi2 simulator the other lanes are right one cycle after an
+      // IRF ADD, MUL or MOV that writes them.
+      if (TPCII::isLoadInst(MC) && TPCII::getSlotOpCode(MC) == TPCII::LD_G)
+        return TPCLatencyEvaluation::OperandID::e_dst;
+
       // In Load slot (PRMT_INDX and MOV) and in Store slot (PRMT_INDX) tied
       // operand corresponds to SRC_A.
       if (TPCII::isLoadInst(MC) || TPCII::isStoreInst(MC))
@@ -2892,16 +2900,6 @@ int TPCInstrInfo::getTPCOperandLatency(const InstrItineraryData *ItinData,
         break;
       case TPC::LD_Gg4_INCpap:
       case TPC::LD_G_INCpap:
-        file = TPCLatencyEvaluation::e_rf_sp;
-        break;
-      }
-    } else if (Operand == TPCLatencyEvaluation::e_src_a) {
-      switch (Desc.getOpcode()) {
-      case TPC::ST_G_INCs:
-      case TPC::ST_G_INCz:
-        file = TPCLatencyEvaluation::e_rf_s;
-        break;
-      case TPC::ST_G_INCp:
         file = TPCLatencyEvaluation::e_rf_sp;
         break;
       }
