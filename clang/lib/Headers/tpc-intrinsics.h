@@ -5286,6 +5286,12 @@ ushort128 v_u16_lookup_1c(ushort128 a, int fid, int switches, ushort128 income, 
 #endif
 #if defined(__greco_plus__)
 half128 v_f16_lookup_1c(ushort128 a, int fid, int switches, half128 income, bool predicate=1, bool polarity=0);
+uchar256 v_u8_lookup_1c(uchar256 a, int fid, int switches, uchar256 income, bool predicate=1, bool polarity=0);
+char256 v_i8_lookup_1c(uchar256 a, int fid, int switches, char256 income, bool predicate=1, bool polarity=0);
+#endif
+#if defined(__gaudi2_plus__)
+minifloat256 v_f8_lookup_1c(uchar256 a, int fid, int switches, minifloat256 income, bool predicate=1, bool polarity=0);
+minihalf256 v_h8_lookup_1c(uchar256 a, int fid, int switches, minihalf256 income, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 

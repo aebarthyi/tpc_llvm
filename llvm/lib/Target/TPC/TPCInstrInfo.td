@@ -211,6 +211,16 @@ def LkpPart2Switch : SDNodeXForm<imm, [{
   return CurDAG->getTargetConstant(N->getZExtValue() | TPCII::SW_LKP_PART2, SDLoc(N), MVT::i32);
 }]>;
 
+// The halves of an 8-bit LOOKUP_1C (Gen3 data type field), part 1 or 2.
+class LkpBV8Switch<string DT, string Part> : SDNodeXForm<imm,
+  "return CurDAG->getTargetConstant((N->getZExtValue() & " #
+  "~(TPCII::SW_LOOKUP_G3 | TPCII::SW_LKP_PART2)) | TPCII::" # DT #
+  " | TPCII::" # Part # ", SDLoc(N), MVT::i32);">;
+def LkpBV8_0Switch : LkpBV8Switch<"SW_BV8_0_G3", "SW_LKP_PART1">;
+def LkpBV8_1Switch : LkpBV8Switch<"SW_BV8_1_G3", "SW_LKP_PART1">;
+def LkpBV8_0Part2Switch : LkpBV8Switch<"SW_BV8_0_G3", "SW_LKP_PART2">;
+def LkpBV8_1Part2Switch : LkpBV8Switch<"SW_BV8_1_G3", "SW_LKP_PART2">;
+
 def halt : SDNode<"TPCISD::HALT", SDTNone, [SDNPHasChain]>;
 
 def SDTMove : SDTypeProfile<1, 2, [
@@ -2550,6 +2560,38 @@ foreach T1 = [v256i8, v128i16, v64i32, v64f32, v128bf16, v128f16, v256f8_143, v2
                 (DoubleVector<T1>.Type (LOOKUP_2Cs T2:$src, i32:$src1, (LkpPart2Switch $sw),
                 (DoubleVector<T1>.Type (LOOKUP_2Cs T2:$src, i32:$src1, (i32 imm:$sw), DoubleVector<T1>.Type:$income, i1:$pred, (i1 imm:$polarity))), i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
     }
+
+// An 8-bit LOOKUP_1C (v_u8/i8/f8/h8_lookup_1c) is BV8_0 then BV8_1 into the
+// same register, whatever data type the switches give, as in Habana's
+// compiler; on doron1 each half is part 1 then part 2.
+let AddedComplexity = 10 in
+foreach T1 = [v256i8, v256f8_143, v256f8_152] in
+  foreach T2 = [v256i8, v128i16, v64i32] in {
+    def : Pat<(T1 (int_tpc_lookup_1c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+              (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpBV8_1Switch $sw),
+                (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpBV8_0Switch $sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen3Plus, PriorDoron1]>;
+    def : Pat<(T1 (int_tpc_lookup_1c T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+              (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpBV8_1Switch $sw),
+                (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpBV8_0Switch $sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen3Plus, PriorDoron1]>;
+    def : Pat<(T1 (int_tpc_lookup_1c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+              (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpBV8_1Part2Switch $sw),
+                (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpBV8_1Switch $sw),
+                  (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpBV8_0Part2Switch $sw),
+                    (T1 (LOOKUP_1Ci T2:$src, (i32 imm:$fid), (LkpBV8_0Switch $sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+                    i1:$pred, (i1 imm:$polarity))),
+                  i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
+    def : Pat<(T1 (int_tpc_lookup_1c T2:$src, i32:$src1, (i32 imm:$sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+              (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpBV8_1Part2Switch $sw),
+                (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpBV8_1Switch $sw),
+                  (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpBV8_0Part2Switch $sw),
+                    (T1 (LOOKUP_1Cs T2:$src, i32:$src1, (LkpBV8_0Switch $sw), T1:$income, i1:$pred, (i1 imm:$polarity))),
+                    i1:$pred, (i1 imm:$polarity))),
+                  i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
+  }
 
 
 //------ LD_TNSR ---------------------------------------------------------------
