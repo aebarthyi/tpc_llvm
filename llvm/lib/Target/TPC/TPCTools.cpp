@@ -517,7 +517,19 @@ void ValueReplacer::processItem(Value *Old, Value *New) {
     }
 
     else if (auto *CI = dyn_cast<CallInst>(Usr)) {
-      Intrinsic::ID FuncID = CI->getCalledFunction()->getIntrinsicID();
+      Function *Callee = CI->getCalledFunction();
+      Intrinsic::ID FuncID =
+          Callee ? Callee->getIntrinsicID() : Intrinsic::not_intrinsic;
+      if (FuncID == Intrinsic::not_intrinsic) {
+        // A call that was not inlined. TPC has no calls: instruction
+        // selection reports the callee (TPCTargetLowering::LowerCall), but
+        // an argument passed in memory, such as a float128, reaches the
+        // Globalizer first, which hit the unreachable below.
+        report_fatal_error(Twine("Function '") +
+                               (Callee ? Callee->getName() : StringRef("<>")) +
+                               "' is used but not defined",
+                           false);
+      }
       if (FuncID == Intrinsic::lifetime_start ||
           FuncID == Intrinsic::lifetime_end) {
         // Lifetime intrinsics are used for marking alloca life ranges. We cannot

@@ -76,6 +76,10 @@ KNOWN_PARITY = {
     # s_convert_i64_to_i32 with a variable predicate: Habana's compiler
     # segfaults (it takes the predicate as the polarity); the baseline asserted.
     ("clang/test/RC99/regression/builtin-operand-order.c", "gaudi2"): ("crash", "ok"),
+    # A call to an undefined function with a float128 argument: Habana's
+    # compiler segfaults; the fork reports the function (the baseline crashed
+    # in the Globalizer).
+    ("clang/test/RC99/regression/undefined-call-memory-arg.c", "gaudi2"): ("crash", "error"),
     # 512-lane f8 conversions: Habana's compiler crashes, the fork converts
     # each half (the baseline asserted).
     **{(f"clang/test/RC99/Intrinsics/convert_to/{name}.c", arch): ("crash", "ok")
