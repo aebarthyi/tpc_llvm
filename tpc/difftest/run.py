@@ -70,6 +70,9 @@ KNOWN_PARITY = {
     # loop: Habana's compiler and the baseline fail with "Too many vector
     # spills".
     ("clang/test/RC99/regression/vector-spill-retry-sink.c", "gaudi2"): ("error", "ok"),
+    # Builtins with a variable switches argument: Habana's compiler crashes
+    # (convert) where the baseline asserted; the fork reports an error.
+    ("clang/test/RC99/regression/non-constant-switches.c", "gaudi2"): ("crash", "error"),
     # 512-lane f8 conversions: Habana's compiler crashes, the fork converts
     # each half (the baseline asserted).
     **{(f"clang/test/RC99/Intrinsics/convert_to/{name}.c", arch): ("crash", "ok")
