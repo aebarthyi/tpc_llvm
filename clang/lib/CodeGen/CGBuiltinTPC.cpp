@@ -1073,7 +1073,8 @@ static Value *emit_ST_TNSR_DIRECT(CodeGenFunction *CGF, unsigned BuiltinID,
   unsigned NumArgs = E->getNumArgs();
 
   const unsigned ValueOpNum     = 2;
-  const unsigned RMWOpNum       = isRmw ? (isPartial ? 4 : 3) : 0;
+  // rmw follows the value, before a partial store's size and offset.
+  const unsigned RMWOpNum       = isRmw ? 3 : 0;
   const unsigned SwitchesOpNum  = NumArgs - 3;
   const unsigned PredicateOpNum = NumArgs - 2;
   const unsigned PolarityOpNum  = NumArgs - 1;
@@ -3452,16 +3453,18 @@ static Value *emit_CONVERT(CodeGenFunction *CGF, unsigned IntrinsicID,
 static Value *emit_CONVERT_INT64(CodeGenFunction *CGF, unsigned IntrinsicID,
                            const CallExpr *E, ReturnValueSlot ReturnValue,
                            llvm::Triple::ArchType Arch) {
-  const unsigned IncomeOpNum = 2;
-  const unsigned PredOpNum = 3;
-  const unsigned PolarityOpNum = 4;
+  // int32_t s_convert_i64_to_i32(int32_t src1, int32_t src2, int switches,
+  //                              int32_t income, bool predicate, bool polarity);
+  const unsigned IncomeOpNum = 3;
+  const unsigned PredOpNum = 4;
+  const unsigned PolarityOpNum = 5;
 
   // Result type.
   unsigned Multiplicity = 0;
   llvm::Type *ResultTy = getIRType(CGF, E->getType(), Multiplicity);
   assert(Multiplicity == 0);
   bool Updates = 0;
-  assert(IntrinsicID == TPC::BIs_convert_i64_to_i32); 
+  assert(IntrinsicID == TPC::BIs_convert_i64_to_i32);
 
   // Operands.
   SmallVector<llvm::Value *, 5> Args;

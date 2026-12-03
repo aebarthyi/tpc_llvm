@@ -73,6 +73,9 @@ KNOWN_PARITY = {
     # Builtins with a variable switches argument: Habana's compiler crashes
     # (convert) where the baseline asserted; the fork reports an error.
     ("clang/test/RC99/regression/non-constant-switches.c", "gaudi2"): ("crash", "error"),
+    # s_convert_i64_to_i32 with a variable predicate: Habana's compiler
+    # segfaults (it takes the predicate as the polarity); the baseline asserted.
+    ("clang/test/RC99/regression/builtin-operand-order.c", "gaudi2"): ("crash", "ok"),
     # 512-lane f8 conversions: Habana's compiler crashes, the fork converts
     # each half (the baseline asserted).
     **{(f"clang/test/RC99/Intrinsics/convert_to/{name}.c", arch): ("crash", "ok")
