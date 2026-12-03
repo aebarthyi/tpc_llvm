@@ -4897,6 +4897,21 @@ static Value *emit_XOR(CodeGenFunction *CGF, unsigned BuiltinID,
 }
 
 
+// The comparison that gives the same result with its operands swapped.
+static unsigned getSwappedCmp(unsigned IntrinsicID) {
+  switch (IntrinsicID) {
+  case Intrinsic::tpc_cmp_less: return Intrinsic::tpc_cmp_grt;
+  case Intrinsic::tpc_cmp_leq:  return Intrinsic::tpc_cmp_geq;
+  case Intrinsic::tpc_cmp_grt:  return Intrinsic::tpc_cmp_less;
+  case Intrinsic::tpc_cmp_geq:  return Intrinsic::tpc_cmp_leq;
+  case Intrinsic::tpc_cmp_less_mask: return Intrinsic::tpc_cmp_grt_mask;
+  case Intrinsic::tpc_cmp_leq_mask:  return Intrinsic::tpc_cmp_geq_mask;
+  case Intrinsic::tpc_cmp_grt_mask:  return Intrinsic::tpc_cmp_less_mask;
+  case Intrinsic::tpc_cmp_geq_mask:  return Intrinsic::tpc_cmp_leq_mask;
+  default: return IntrinsicID; // eq, neq
+  }
+}
+
 // bool64 v_f32_cmp_eq_vb (float64 a, float64 b, int switches, bool64 income, bool64 predicate, bool polarity);
 // bool i_i32_cmp_eq(int5 a, int5 b, int dimmask, int switches, bool income, bool predicate, bool polarity);
 //
@@ -4930,11 +4945,15 @@ static Value *emit_CMP(CodeGenFunction *CGF, unsigned BuiltinID, const CallExpr 
   assert(R); (void)R;
   unsigned SwitchVal = (unsigned)ResVal.Val.getInt().getLimitedValue();
 
+  // The instruction takes a scalar as its second operand: a splat first
+  // operand changes places with the other, and the comparison with it.
   const Expr *X0 = E->getArg(Src1OpNum);
   const Expr *X1 = E->getArg(Src2OpNum);
   if (auto *Cast = dyn_cast<ImplicitCastExpr>(X0))
-    if (Cast->getCastKind() == CastKind::CK_VectorSplat)
+    if (Cast->getCastKind() == CastKind::CK_VectorSplat) {
       std::swap(X0, X1);
+      IntrinsicID = getSwappedCmp(IntrinsicID);
+    }
   if (auto *Cast = dyn_cast<ImplicitCastExpr>(X1))
     if (Cast->getCastKind() == CastKind::CK_VectorSplat)
       X1 = Cast->getSubExpr();
