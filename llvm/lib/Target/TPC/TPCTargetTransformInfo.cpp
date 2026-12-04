@@ -35,6 +35,19 @@ unsigned TPCTTIImpl::getNumberOfRegisters(bool Vector) const {
   return 32;
 }
 
+// LSR compares instruction counts first, as on X86. The default puts fewer
+// add recurrences ahead of them: in a loop with an exit on `base + 64 * j`
+// next to the `j < 16` one, it kept one induction variable and added the base
+// in the header, where the add delays the exit compare and every instruction
+// after the jump by 4 cycles; Habana's compiler keeps two.
+bool TPCTTIImpl::isLSRCostLess(const TTI::LSRCost &C1,
+                               const TTI::LSRCost &C2) const {
+  return std::tie(C1.Insns, C1.NumRegs, C1.AddRecCost, C1.NumIVMuls,
+                  C1.NumBaseAdds, C1.ScaleCost, C1.ImmCost, C1.SetupCost) <
+         std::tie(C2.Insns, C2.NumRegs, C2.AddRecCost, C2.NumIVMuls,
+                  C2.NumBaseAdds, C2.ScaleCost, C2.ImmCost, C2.SetupCost);
+}
+
 // Height of the loop nest rooted at L: 1 for an innermost loop.
 static unsigned getLoopNestHeight(const Loop *L) {
   unsigned Height = 0;
