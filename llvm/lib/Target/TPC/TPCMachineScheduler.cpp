@@ -49,6 +49,11 @@ static cl::opt<int> RPLatencyOverlap("tpc-sched-pending", cl::Hidden,
 static cl::opt<bool> TPCVectorOpsOnLd("tpc-vector-ops-on-ld",
     cl::Hidden, cl::ZeroOrMore, cl::init(true));
 
+static cl::opt<bool> TPCSchedYieldSlot("tpc-sched-yield-slot", cl::Hidden,
+    cl::init(true),
+    cl::desc("After RA, keep an instruction that can issue in another slot "
+             "out of a slot that a ready instruction needs."));
+
 #ifndef NDEBUG
 static cl::opt<bool> TPCViewMISchedDAGs("tpc-view-sched-dags", cl::Hidden,
   cl::desc("Pop up a window to show MISched dags after they are processed"));
@@ -313,6 +318,9 @@ protected:
   SUnit *pickNodeBidrectional(bool &IsTopNode);
 
   bool tryChangeSlot(SUnit *SU, bool do_change);
+  int topLatencyHazard(const SUnit *SU) const;
+  bool isSlotWanted(ReadyQueue &Q, const SUnit *SU);
+  bool yieldsSlot(ReadyQueue &Q, SUnit *SU);
   int pressureChange(const SUnit *SU, bool isBotUp);
   unsigned getRegPressure(SUnit *SU, const TargetRegisterClass *RC);
 
@@ -1190,6 +1198,16 @@ SUnit *TPCSchedStrategy::TPCSchedBoundary::pickOnlyChoice() {
   return nullptr;
 }
 
+// SW-63283 (FCLASS without LIMIT and CALC_FP_SPECIAL with a single source
+// break simulator when scheduled on LOAD slot)
+static bool isAltOpcodeAllowed(const TPCSubtarget &ST, unsigned Opc) {
+  return !ST.hasDoron1ISA() || TPCVectorOpsOnLd ||
+         (Opc != TPC::LD_CALC_FP_SPECIALOneArgvvp &&
+          Opc != TPC::LD_CALC_FP_SPECIALOneArgvvm &&
+          Opc != TPC::LD_FCLASSvvp && Opc != TPC::LD_FCLASSvvm &&
+          Opc != TPC::LD_FCLASSvsp && Opc != TPC::LD_FCLASSvsm);
+}
+
 bool TPCSchedStrategy::tryChangeSlot(SUnit *SU, bool do_change) {
   const TPCInstrInfo * TII = DAG->MF.getSubtarget<TPCSubtarget>().getInstrInfo();
   MachineInstr * MI = SU->getInstr();
@@ -1198,18 +1216,8 @@ bool TPCSchedStrategy::tryChangeSlot(SUnit *SU, bool do_change) {
   unsigned opc_orig = MI->getOpcode();
   if (TII->getOtherSlotOpcodes(MI, alt_opcodes)) {
     for (auto opc : alt_opcodes) {
-      // SW-63283 (FCLASS without LIMIT and CALC_FP_SPECIAL with a single source
-      // break simulator when scheduled on LOAD slot)
-      if (DAG->MF.getSubtarget<TPCSubtarget>().hasDoron1ISA() &&
-          TPCVectorOpsOnLd == false &&
-          (opc == TPC::LD_CALC_FP_SPECIALOneArgvvp ||
-           opc == TPC::LD_CALC_FP_SPECIALOneArgvvm ||
-           opc == TPC::LD_FCLASSvvp ||
-           opc == TPC::LD_FCLASSvvm ||
-           opc == TPC::LD_FCLASSvsp ||
-           opc == TPC::LD_FCLASSvsm)) {
+      if (!isAltOpcodeAllowed(DAG->MF.getSubtarget<TPCSubtarget>(), opc))
         continue;
-      }
       MI->setDesc(TII->get(opc));
       if (Top.HazardRec->getHazardType(SU) == ScheduleHazardRecognizer::NoHazard) {
         changed = true;
@@ -1226,12 +1234,97 @@ bool TPCSchedStrategy::tryChangeSlot(SUnit *SU, bool do_change) {
   return changed;
 }
 
+/// Cycles until the operands of SU are ready at the top boundary.
+int TPCSchedStrategy::topLatencyHazard(const SUnit *SU) const {
+  int Hazard = 0;
+  for (const SDep &PI : SU->Preds) {
+    unsigned ReadyCycle = PI.getSUnit()->TopReadyCycle + PI.getLatency();
+    if (Top.CurrCycle < ReadyCycle)
+      Hazard = std::max(Hazard, int(ReadyCycle - Top.CurrCycle));
+  }
+  return Hazard;
+}
+
+static int getIssueSlot(const MCInstrDesc &D) {
+  if (TPCII::isLoadInst(D))
+    return 0;
+  if (TPCII::isSPUInst(D))
+    return 1;
+  if (TPCII::isVPUInst(D))
+    return 2;
+  if (TPCII::isStoreInst(D))
+    return 3;
+  return -1;
+}
+
+/// Whether a ready instruction that has no other slot could issue in this
+/// cycle in the slot of SU's opcode.
+bool TPCSchedStrategy::isSlotWanted(ReadyQueue &Q, const SUnit *SU) {
+  const TPCInstrInfo *TII = DAG->MF.getSubtarget<TPCSubtarget>().getInstrInfo();
+  int Slot = getIssueSlot(SU->getInstr()->getDesc());
+  if (Slot < 0)
+    return false;
+  for (SUnit *Other : Q) {
+    if (Other == SU || Other->isScheduled)
+      continue;
+    MachineInstr *MI = Other->getInstr();
+    std::vector<unsigned> Alts;
+    if (getIssueSlot(MI->getDesc()) != Slot ||
+        TII->getOtherSlotOpcodes(MI, Alts) || topLatencyHazard(Other) > 0 ||
+        Top.HazardRec->getHazardType(Other) !=
+            ScheduleHazardRecognizer::NoHazard)
+      continue;
+    return true;
+  }
+  return false;
+}
+
+/// An instruction that can issue in several slots, such as a MOV in the VPU
+/// or the load slot, takes a free slot that no ready instruction needs: in a
+/// lane reduction the copies of the vector go to the load slot while the VPU
+/// shuffles. Returns true if every free slot of SU is needed, so that SU waits.
+bool TPCSchedStrategy::yieldsSlot(ReadyQueue &Q, SUnit *SU) {
+  const TPCSubtarget &ST = DAG->MF.getSubtarget<TPCSubtarget>();
+  const TPCInstrInfo *TII = ST.getInstrInfo();
+  MachineInstr *MI = SU->getInstr();
+  unsigned Orig = MI->getOpcode();
+  std::vector<unsigned> Opcodes;
+  if (!TII->getOtherSlotOpcodes(MI, Opcodes))
+    return false;
+  Opcodes.insert(Opcodes.begin(), Orig);
+  for (unsigned Opc : Opcodes) {
+    if (!isAltOpcodeAllowed(ST, Opc))
+      continue;
+    MI->setDesc(TII->get(Opc));
+    if (Top.HazardRec->getHazardType(SU) == ScheduleHazardRecognizer::NoHazard &&
+        !isSlotWanted(Q, SU))
+      return false;
+  }
+  MI->setDesc(TII->get(Orig));
+  return true;
+}
+
 TPCSchedStrategy::CandResult TPCSchedStrategy::
 pickNodeFromQueue(ReadyQueue &Q, const RegPressureTracker &RPTracker,
                   SchedCandidate &Candidate) {
 
   // getMaxPressureDelta temporarily modifies the tracker.
   RegPressureTracker &TempTracker = const_cast<RegPressureTracker&>(RPTracker);
+
+  // After RA, when no ready instruction can issue in this cycle, choose in the
+  // next cycle that has one, where the choice sees the free slots: the
+  // instruction chosen in a full cycle starts the next one in its own slot.
+  if (isPostRA && TPCSchedYieldSlot && Q.getID() == TopQID &&
+      Top.HazardRec->isEnabled()) {
+    auto canIssue = [&](SUnit *SU) {
+      return topLatencyHazard(SU) == 0 &&
+             (Top.HazardRec->getHazardType(SU) ==
+                  ScheduleHazardRecognizer::NoHazard ||
+              tryChangeSlot(SU, false));
+    };
+    for (unsigned I = 0; I < 32 && llvm::none_of(Q, canIssue); ++I)
+      Top.bumpCycle();
+  }
 
   LLVM_DEBUG(
   dbgs() << "*** Instructions available at cycle Top=" << Top.CurrCycle << " Bot=" << Bot.CurrCycle << "\n";  
@@ -1478,18 +1571,8 @@ int TPCSchedStrategy::SchedulingCost(ReadyQueue &Q, SUnit *SU,
   // Check if the SU to be scheduled has latency hazard (i.e. not ready to be scheduled).
   //
   int latencyHazard = 0;
-  if (Q.getID() == TopQID) {
-    for (const SDep &PI : SU->Preds) {
-      unsigned PredReadyCycle = PI.getSUnit()->TopReadyCycle;
-      unsigned MinLatency = PI.getLatency();
-      if (Top.CurrCycle < PredReadyCycle + MinLatency) {
-        int lat = (PredReadyCycle + MinLatency) - Top.CurrCycle;
-        if (latencyHazard < lat) {
-          latencyHazard = lat;
-        }
-      }
-    }
-  }
+  if (Q.getID() == TopQID)
+    latencyHazard = topLatencyHazard(SU);
   bool schedForMinRegs = false;
   if (!isPostRA) {
     schedForMinRegs = DAG->ScheduleForMinRegs;
@@ -1523,6 +1606,11 @@ int TPCSchedStrategy::SchedulingCost(ReadyQueue &Q, SUnit *SU,
             LLVM_DEBUG(dbgs() << "BR | ");
             HazardResolved = true;
           }
+        }
+        if (HazardResolved && isPostRA && TPCSchedYieldSlot &&
+            yieldsSlot(Q, SU)) {
+          LLVM_DEBUG(dbgs() << "Yield | ");
+          HazardResolved = false;
         }
         if (HazardResolved) {
           // We have to do something with pseudo instructions, such as COPY - we
@@ -1696,18 +1784,8 @@ void TPCSchedStrategy::TPCSchedBoundary::bumpNode(SUnit *SU, bool isPostRA) {
 	   unsigned opc_orig = SU->getInstr()->getOpcode();
            bool changed = false;
 	   for (auto opc : alt_opcodes) {
-             // SW-63283 (FCLASS without LIMIT and CALC_FP_SPECIAL with a single source
-             // break simulator when scheduled on LOAD slot)
-             if (DAG->MF.getSubtarget<TPCSubtarget>().hasDoron1ISA() &&
-                 TPCVectorOpsOnLd == false &&
-                 (opc == TPC::LD_CALC_FP_SPECIALOneArgvvp ||
-                  opc == TPC::LD_CALC_FP_SPECIALOneArgvvm ||
-                  opc == TPC::LD_FCLASSvvp ||
-                  opc == TPC::LD_FCLASSvvm ||
-                  opc == TPC::LD_FCLASSvsp ||
-                  opc == TPC::LD_FCLASSvsm)) {
+             if (!isAltOpcodeAllowed(DAG->MF.getSubtarget<TPCSubtarget>(), opc))
                continue;
-             }
              SU->getInstr()->setDesc(TII->get(opc));
              if (HazardRec->getHazardType(SU) == ScheduleHazardRecognizer::NoHazard) {
 	       changed = true;

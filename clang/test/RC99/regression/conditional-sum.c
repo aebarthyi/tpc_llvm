@@ -27,4 +27,5 @@ void main(tensor x, tensor out, int pick) {
 // CHECK:     halt
 
 // OFF:       add.f32 [[N:%V[0-9]+]], [[S:%V[0-9]+]], %V{{[0-9]+}}
-// OFF-NEXT:  mov [[N]], [[S]], !%SP{{[0-9]+}}
+// OFF-NOT:   add.f32
+// OFF:       mov [[N]], [[S]], !%SP{{[0-9]+}}

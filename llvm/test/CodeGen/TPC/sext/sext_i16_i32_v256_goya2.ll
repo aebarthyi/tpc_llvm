@@ -16,21 +16,23 @@ define dso_local void @main() #0 {
 ; CHECK-NEXT:    mov.i16 %V{{[0-9]+}}, 0x0
 ; CHECK-NEXT:  }
 ; CHECK-NEXT:  {
-; CHECK-NEXT:    mov.i16 %V{{[0-9]+}}, 0x0
+; CHECK-NEXT:    ld_l_v %V{{[0-9]+}}, 0x100
 ; CHECK-NEXT:    mov.i16 %V{{[0-9]+}}, 0x0
 ; CHECK-NEXT:  }
-; CHECK-NEXT:    ld_l_v %V{{[0-9]+}}, 0x100
+; CHECK-NEXT:  {
 ; CHECK-NEXT:    ld_l_v %V{{[0-9]+}}, 0x0
+; CHECK-NEXT:    mov.i16 %V{{[0-9]+}}, 0x0
+; CHECK-NEXT:  }
 ; CHECK-NEXT:    NOP
 ; CHECK-NEXT:    NOP
 ; CHECK-NEXT:    mov_g g_en=0b11 dg_en=0b1111 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
-; CHECK-NEXT:    mov_dg all sdg0=0 sdg1=2 sdg2=1 sdg3=3 weg0=3 weg1=2 weg2=1 weg3=3 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
 ; CHECK-NEXT:    mov_g g_en=0b11 dg_en=0b1111 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
 ; CHECK-NEXT:    mov_dg all sdg0=0 sdg1=2 sdg2=1 sdg3=3 weg0=3 weg1=2 weg2=1 weg3=3 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
+; CHECK-NEXT:    mov_dg all sdg0=0 sdg1=2 sdg2=1 sdg3=3 weg0=3 weg1=2 weg2=1 weg3=3 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
 ; CHECK-NEXT:    nop
 ; CHECK-NEXT:    mov_dg all sdg0=2 sdg1=0 sdg2=3 sdg3=1 weg0=2 weg1=1 weg2=2 weg3=1 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
-; CHECK-NEXT:    nop
 ; CHECK-NEXT:    mov_dg all sdg0=2 sdg1=0 sdg2=3 sdg3=1 weg0=2 weg1=1 weg2=2 weg3=1 %V{{[0-9]+}}, %V{{[0-9]+}}, -0x1
+; CHECK-NEXT:    NOP
 ; CHECK-NEXT:    NOP
 ; CHECK-NEXT:    NOP
 ; CHECK-NEXT:    NOP
@@ -42,7 +44,7 @@ define dso_local void @main() #0 {
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
-; CHECK-NEXT:    NOP
+; CHECK-NEXT:    nop
 ; CHECK-NEXT:  {
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
 ; CHECK-NEXT:    st_l_v 0x700, %V{{[0-9]+}}
