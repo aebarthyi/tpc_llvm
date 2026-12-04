@@ -666,7 +666,7 @@ static std::optional<uint64_t> getIterationsCount(const int64_t Start,
 
   // Check against never taken loops
   const int CmpToSkip1 = Start < Bound ? TPCII::LoopGT : TPCII::LoopLT;
-  const int CmpToSkip2 = Start < Bound ? TPCII::LoopGE : TPCII::LoopGT;
+  const int CmpToSkip2 = Start < Bound ? TPCII::LoopGE : TPCII::LoopLE;
   if (Cmp == TPCII::LoopEQ || Cmp == CmpToSkip1 || Cmp == CmpToSkip2)
     return 0;
 
