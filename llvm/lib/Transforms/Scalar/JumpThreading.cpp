@@ -89,6 +89,12 @@ BBDuplicateThreshold("jump-threading-threshold",
           cl::desc("Max block size to duplicate for jump threading"),
           cl::init(6), cl::Hidden);
 
+#ifdef LLVM_TPC_COMPILER
+static cl::opt<bool> TPCKeepIfElse(
+    "tpc-jump-threading-keep-if-else", cl::init(true), cl::Hidden,
+    cl::desc("On TPC, do not thread one arm of an if-else through its join"));
+#endif
+
 static cl::opt<unsigned>
 ImplicationSearchThreshold(
   "jump-threading-implication-search-threshold",
@@ -1700,6 +1706,36 @@ bool JumpThreadingPass::processThreadableEdges(Value *Cond, BasicBlock *BB,
       return true;
     }
   }
+
+#ifdef LLVM_TPC_COMPILER
+  // TPCUnbranch turns an if-else whose arms are single blocks into predicated
+  // straight-line code, which the scheduler then overlaps with its neighbours.
+  // Threading one arm of it through the join keeps the branch (the condition
+  // is not known on the other arm) and leaves a shape TPCUnbranch does not
+  // recognize, so every later if-else of a chain of them stays a branch:
+  // gdn_fused_f8_pf's conv taps 'tt >= 0 ? x[tt] : state[tt + 3]' (t > 2
+  // implies t > 1 on one arm only) split its six SiLU chains into separate
+  // blocks, 124904 -> 106424 cycles without it (Habana 98408). Threading both
+  // arms, as when the joins test the same condition, removes the branches and
+  // is kept, and so is threading the empty side of an if without an else:
+  // ds_rope's 'j < nv ? x[j] : 0' for j = 0..7 then skips the remaining
+  // tests once j >= nv (it is 24% slower when they all run).
+  if (TPCKeepIfElse && PredToDestList.size() < 2 &&
+      BB->getModule()->getTargetTriple().getArch() == Triple::tpc &&
+      BB->hasNPredecessors(2)) {
+    BasicBlock *P1 = *pred_begin(BB), *P2 = *std::next(pred_begin(BB));
+    auto ArmOf = [BB](BasicBlock *P) -> BasicBlock * {
+      return P->getSingleSuccessor() == BB ? P->getSinglePredecessor()
+                                           : nullptr;
+    };
+    BasicBlock *D1 = ArmOf(P1);
+    if (D1 && D1 == ArmOf(P2)) {
+      LLVM_DEBUG(dbgs() << "  Not threading one arm of the if-else joined at '"
+                        << BB->getName() << "'\n");
+      return false;
+    }
+  }
+#endif
 
   // Determine which is the most common successor.  If we have many inputs and
   // this block is a switch, we want to start by threading the batch that goes
