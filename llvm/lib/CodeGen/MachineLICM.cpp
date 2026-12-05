@@ -17,6 +17,7 @@
 
 #include "llvm/CodeGen/MachineLICM.h"
 #ifdef LLVM_TPC_COMPILER
+#include "llvm/CodeGen/RegisterClassInfo.h"
 #include "llvm/IR/Module.h"
 #endif
 #include "llvm/ADT/BitVector.h"
@@ -101,6 +102,13 @@ DisableHoistingToHotterBlocks("disable-hoisting-to-hotter-blocks",
                               "enable the feature when using profile data"),
                               clEnumValN(UseBFI::All, "all",
                               "enable the feature with/wo profile data")));
+
+#ifdef LLVM_TPC_COMPILER
+static cl::opt<bool> TPCReservedPressureLimit(
+    "tpc-mlicm-reserved-limit", cl::Hidden, cl::init(true),
+    cl::desc("Count only the allocatable registers in machine LICM's "
+             "register pressure limits"));
+#endif
 
 STATISTIC(NumHoisted,
           "Number of machine instructions hoisted out of loops");
@@ -400,8 +408,26 @@ bool MachineLICMImpl::run(MachineFunction &MF) {
     RegPressure.resize(NumRPS);
     llvm::fill(RegPressure, 0);
     RegLimit.resize(NumRPS);
+#ifdef LLVM_TPC_COMPILER
+    // The register classes hold the registers of every TPC generation:
+    // IRF has 64 and SRF 66, of which gaudi2 can allocate 30 and 32 (I32-I63
+    // and S36-S63 exist from doron1 on). With the table's limits, machine
+    // LICM hoisted twice as many invariants as fit, and they were spilled:
+    // ds_ix_qacc's per-token loop got 32 index and 32 scalar constants (h =
+    // 0..31) for its 64 coordinates, then reloaded them lane by lane. The
+    // limit RegisterClassInfo computes leaves the reserved registers out, as
+    // the machine scheduler's does.
+    RegisterClassInfo RCI;
+    if (TPCReservedPressureLimit)
+      RCI.runOnMachineFunction(MF);
+    for (unsigned i = 0, e = NumRPS; i != e; ++i)
+      RegLimit[i] = TPCReservedPressureLimit
+                        ? RCI.getRegPressureSetLimit(i)
+                        : TRI->getRegPressureSetLimit(MF, i);
+#else
     for (unsigned i = 0, e = NumRPS; i != e; ++i)
       RegLimit[i] = TRI->getRegPressureSetLimit(MF, i);
+#endif
   }
 
   if (HoistConstLoads)

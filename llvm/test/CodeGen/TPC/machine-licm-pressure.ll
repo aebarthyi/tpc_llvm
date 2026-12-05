@@ -5,17 +5,27 @@
 ; register: that cancelled the cost of the def, so it hoisted every weight,
 ; whatever the pressure (input_norm_bf16: 40 f32 weights, 157 vector
 ; spills). Tied uses no longer count, as in Habana's compiler, and the
-; hoisting stops when the 64 index registers of the coordinates are used:
-; 13 weights in the preheader, 3 in the loop.
+; hoisting stops when the index registers of the coordinates are used. On
+; gaudi2 that is 30 of them (I0, I1 and I32-I63 are reserved): 6 weights in
+; the preheader, 10 in the loop. With the 64 of the register class, as in
+; Habana's compiler, it hoisted 13.
 
 ; RUN: llc -mtriple=tpc -mcpu=gaudi2 -O2 -stop-after=early-machinelicm %s -o - | FileCheck %s
+; RUN: llc -mtriple=tpc -mcpu=gaudi2 -O2 -stop-after=early-machinelicm -tpc-mlicm-reserved-limit=false %s -o - | FileCheck %s --check-prefix=CLASS
 
 ; CHECK-LABEL: bb.0.entry:
-; CHECK-COUNT-13: LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
+; CHECK-COUNT-6:  LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
 ; CHECK-NOT:      LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
 ; CHECK-LABEL: bb.1.loop:
-; CHECK-COUNT-3:  LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
+; CHECK-COUNT-10: LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
 ; CHECK-NOT:      LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
+
+; CLASS-LABEL: bb.0.entry:
+; CLASS-COUNT-13: LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
+; CLASS-NOT:      LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
+; CLASS-LABEL: bb.1.loop:
+; CLASS-COUNT-3:  LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
+; CLASS-NOT:      LD_TNSRvp {{(killed )?}}%{{[0-9]+}}, 1, 0,
 
 target triple = "tpc"
 
