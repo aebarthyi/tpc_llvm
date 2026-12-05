@@ -35,7 +35,7 @@ habanalabs-tools 1.24.2 SDK, timed on a Gaudi2 card (HL-225, driver 1.24.2):
 41 microbenchmarks from [`tpc/bench/kernels/`](tpc/bench/kernels), compiled
 for gaudi2 at -O2. Eight of the ML ones are taken unchanged from open
 inference projects (see [`tpc/README.md`](tpc/README.md#microbenchmarks-bench)).
-The fork's code is 1.35× as fast (geometric mean), 1.46× on the ML kernels.
+The fork's code is 1.37× as fast (geometric mean), 1.50× on the ML kernels.
 
 * **Faster**, mostly because the fork overlaps a loop's iterations where
   Habana's compiler runs them one after another. It modulo-schedules
@@ -44,20 +44,19 @@ The fork's code is 1.35× as fast (geometric mean), 1.46× on the ML kernels.
   unrolling: loops with long bodies, and loops that carry a value from one
   iteration to the next. It unrolls other hardware loops without a pragma,
   including loops over the member's part of the index space, and unrolls
-  loops that carry a sum, in order. The largest gains: GELU (3.04×), the
+  loops that carry a sum, in order. The largest gains: GELU (3.13×), the
   2-D stencil (2.93×), Game of Life (2.41×), the fused residual add and
-  RMSNorm (2.34×), RoPE (2.11×), short rows (2.05×), softmax and RMSNorm
-  (2.03×), LayerNorm (1.85×), the inverse-CDF sampler (1.73×), decode
-  attention (1.64×) and SwiGLU (1.63×).
+  RMSNorm (2.36×), short rows (2.28×), softmax (2.14×), RoPE (2.06×),
+  RMSNorm (2.05×), LayerNorm (1.84×), the inverse-CDF sampler (1.73×),
+  decode attention (1.70×), SwiGLU and the unit lower-triangular inverse
+  (1.66×).
 * **Even:** the streaming kernels (add, axpy, cast) run at the card's memory
   speed with either compiler's code, though the fork's takes half the cycles
   on the simulator; so do staging data in vector local memory, the FFT stage,
   int4 dequantization, the gated RMSNorm with quantization and the
   linear-attention prefill.
-* **Slower:** the 3-D stencil (0.88×), the merge of sorted index lists
-  (0.96×), the plasma effect, which spends most of its time in tpclib's sine
-  (0.96×), integer division (0.97×) and the Gated DeltaNet state commit
-  (0.97×).
+* **Slower:** the 3-D stencil (0.91×) and the plasma effect, which spends
+  most of its time in tpclib's sine (0.98×).
 
 The TPC's instruction cache holds about 64 KB of code: a loop bigger than that
 ran ~10× slower per instruction on the card, which the simulator does not
@@ -65,59 +64,59 @@ show, so the fork keeps its unrolling within a code-size budget.
 
 | Kernel | Habana (TPC-µs) | Fork (TPC-µs) | Fork speedup |
 |---|---:|---:|---:|
-| `general/add_f32` | 37.4 | 37.4 | 1.00× |
-| `general/add_sat_u8` | 37.2 | 37.3 | 1.00× |
-| `general/axpy_bf16` | 37.4 | 37.3 | 1.00× |
-| `general/cast_f32_bf16` | 18.7 | 18.6 | 1.00× |
-| `general/local_mem_f32` | 18.5 | 18.6 | 1.00× |
-| `general/prefix_sum_f32` | 32.2 | 20.5 | 1.57× |
-| `general/reduce_sum_f32` | 27.4 | 19.8 | 1.38× |
-| `general/sdiv_i32` | 703.5 | 726.2 | 0.97× |
-| `general/short_rows_f32` | 59.8 | 29.1 | 2.05× |
-| `general/where_f32` | 59.8 | 37.2 | 1.61× |
-| `hpc/blackscholes_f32` | 1420.5 | 1402.2 | 1.01× |
-| `hpc/fft_radix4_f32` | 49.1 | 49.2 | 1.00× |
+| `general/add_f32` | 37.3 | 37.4 | 1.00× |
+| `general/add_sat_u8` | 37.3 | 37.4 | 1.00× |
+| `general/axpy_bf16` | 37.3 | 37.4 | 1.00× |
+| `general/cast_f32_bf16` | 18.7 | 18.6 | 1.01× |
+| `general/local_mem_f32` | 18.6 | 18.7 | 0.99× |
+| `general/prefix_sum_f32` | 32.0 | 20.3 | 1.57× |
+| `general/reduce_sum_f32` | 27.5 | 19.8 | 1.39× |
+| `general/sdiv_i32` | 703.5 | 673.9 | 1.04× |
+| `general/short_rows_f32` | 59.9 | 26.2 | 2.28× |
+| `general/where_f32` | 59.8 | 37.4 | 1.60× |
+| `hpc/blackscholes_f32` | 1420.4 | 1369.8 | 1.04× |
+| `hpc/fft_radix4_f32` | 49.3 | 49.1 | 1.00× |
 | `hpc/jacobi2d_f32` | 136.8 | 46.6 | 2.93× |
-| `hpc/laplace3d_f32` | 240.9 | 272.7 | 0.88× |
+| `hpc/laplace3d_f32` | 241.0 | 263.6 | 0.91× |
 | `hpc/montecarlo_pi_f32` | 701.4 | 504.0 | 1.39× |
-| `hpc/nbody_f32` | 1312.3 | 827.4 | 1.59× |
-| `hpc/rk4_duffing_f32` | 460.0 | 457.4 | 1.01× |
+| `hpc/nbody_f32` | 1312.3 | 900.3 | 1.46× |
+| `hpc/rk4_duffing_f32` | 460.2 | 457.4 | 1.01× |
 | `misc/game_of_life_i32` | 200.6 | 83.2 | 2.41× |
-| `misc/mandelbrot_f32` | 1256.3 | 1220.0 | 1.03× |
-| `misc/plasma_rgb_f32` | 348.2 | 364.0 | 0.96× |
-| `misc/raytrace_spheres_f32` | 722.8 | 706.6 | 1.02× |
-| `ml/add_rmsnorm_bf16` | 132.3 | 56.5 | 2.34× |
-| `ml/causal_conv1d_bf16` | 423.7 | 292.3 | 1.45× |
-| `ml/control_gemv_f32` | 416.4 | 280.9 | 1.48× |
-| `ml/decode_attention_bf16` | 934.2 | 570.2 | 1.64× |
+| `misc/mandelbrot_f32` | 1256.3 | 1147.2 | 1.10× |
+| `misc/plasma_rgb_f32` | 348.2 | 353.9 | 0.98× |
+| `misc/raytrace_spheres_f32` | 722.9 | 698.7 | 1.03× |
+| `ml/add_rmsnorm_bf16` | 132.2 | 56.0 | 2.36× |
+| `ml/causal_conv1d_bf16` | 423.7 | 278.6 | 1.52× |
+| `ml/control_gemv_f32` | 416.3 | 281.0 | 1.48× |
+| `ml/decode_attention_bf16` | 934.2 | 549.8 | 1.70× |
 | `ml/dequant_int4_f32` | 52.6 | 52.6 | 1.00× |
-| `ml/flashqla_recurrent_prefill_f32` | 890.0 | 902.5 | 0.99× |
-| `ml/flashqla_unit_lower_inverse16_f32` | 640.6 | 452.4 | 1.42× |
-| `ml/fp8_quant_bf16` | 159.7 | 134.9 | 1.18× |
-| `ml/gated_norm_quant_bf16` | 42.9 | 42.7 | 1.00× |
-| `ml/gdn_mtp_wy_f32` | 743.1 | 685.8 | 1.08× |
-| `ml/gdn_state_commit_f32` | 116.0 | 119.7 | 0.97× |
-| `ml/gelu_f32` | 396.6 | 130.6 | 3.04× |
-| `ml/layernorm_f32` | 129.9 | 70.1 | 1.85× |
-| `ml/mla_union_metadata_i32` | 178.2 | 185.6 | 0.96× |
-| `ml/moe_router_f32` | 343.4 | 330.1 | 1.04× |
-| `ml/probability_draw_f32` | 98.7 | 57.1 | 1.73× |
-| `ml/rmsnorm_bf16` | 76.2 | 37.6 | 2.03× |
-| `ml/rope_neox_bf16` | 112.0 | 53.0 | 2.11× |
-| `ml/softmax_f32` | 1094.7 | 540.0 | 2.03× |
-| `ml/swiglu_bf16` | 99.5 | 61.1 | 1.63× |
-| geomean, general |  |  | 1.21× |
-| geomean, hpc |  |  | 1.29× |
-| geomean, misc |  |  | 1.25× |
-| geomean, ml |  |  | 1.46× |
-| **geomean, all** |  |  | **1.35×** |
+| `ml/flashqla_recurrent_prefill_f32` | 890.0 | 892.4 | 1.00× |
+| `ml/flashqla_unit_lower_inverse16_f32` | 640.6 | 386.5 | 1.66× |
+| `ml/fp8_quant_bf16` | 159.7 | 138.7 | 1.15× |
+| `ml/gated_norm_quant_bf16` | 42.9 | 42.2 | 1.02× |
+| `ml/gdn_mtp_wy_f32` | 743.1 | 677.8 | 1.10× |
+| `ml/gdn_state_commit_f32` | 116.0 | 112.2 | 1.03× |
+| `ml/gelu_f32` | 396.6 | 126.6 | 3.13× |
+| `ml/layernorm_f32` | 129.8 | 70.6 | 1.84× |
+| `ml/mla_union_metadata_i32` | 178.2 | 158.0 | 1.13× |
+| `ml/moe_router_f32` | 343.4 | 326.7 | 1.05× |
+| `ml/probability_draw_f32` | 98.7 | 57.2 | 1.73× |
+| `ml/rmsnorm_bf16` | 76.2 | 37.1 | 2.05× |
+| `ml/rope_neox_bf16` | 112.0 | 54.2 | 2.06× |
+| `ml/softmax_f32` | 1094.7 | 512.6 | 2.14× |
+| `ml/swiglu_bf16` | 99.5 | 60.0 | 1.66× |
+| geomean, general |  |  | 1.24× |
+| geomean, hpc |  |  | 1.28× |
+| geomean, misc |  |  | 1.28× |
+| geomean, ml |  |  | 1.50× |
+| **geomean, all** |  |  | **1.37×** |
 
 Time is in TPC-microseconds: the Habana profiler's start-to-halt time of each
 TPC that ran the kernel (2 to 8 per launch), summed, so host and launch
-overhead are left out. Each time is the median of 6 runs, which spread by at
+overhead are left out. Each time is the median of 10 runs, which spread by at
 most ±0.9%. Speedup is Habana's time divided by the fork's, so above 1× the
 fork is faster. Every run's outputs equal those of the other compiler and of
-the TPC simulator. Measured on 2026-11-23 with the fork at 76e333e69919; the
+the TPC simulator. Measured on 2026-12-05 with the fork at 86920787e057; the
 method, and how to rerun it, is in [`tpc/README.md`](tpc/README.md#microbenchmarks-bench).
 
 ## Installation
