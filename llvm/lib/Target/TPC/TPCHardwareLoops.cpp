@@ -80,9 +80,11 @@ namespace llvm {
 
 } // end namespace llvm
 static const char PassDescription[] = "TPC Hardware Loops";
-static const char PassName[] = "tpc-hwloops";
+// -tpc-hwloops=false turns the pass off; the pass itself is
+// -run-pass=tpc-hardware-loops, as one name cannot be both.
+static const char PassName[] = "tpc-hardware-loops";
 static cl::opt<bool>
-EnableTPCHardwareLoops(PassName,
+EnableTPCHardwareLoops("tpc-hwloops",
   cl::Hidden,
   cl::init(true));
 
@@ -226,6 +228,11 @@ struct LoopVars {
   bool IsTaken = false;
 
   TPCII::CmpMode Mode = TPCII::LoopErr;
+
+  // When the loop is entered from several blocks that start the counter at
+  // different values: the counter's value from each of them. The pre-header
+  // merges them into the start.
+  SmallVector<std::pair<Register, MachineBasicBlock *>, 4> StartIns;
 
   bool isStart(MachineOperand& MO) const {
     return StartSel
@@ -823,6 +830,32 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     return std::nullopt;
   }
   MachineOperand Start = *PhiInputs->External.ValOp;
+  // The start a value of the counter's phi stands for: an immediate it is
+  // moved from, or the value itself.
+  auto startOf = [&](const MachineOperand &Op) {
+    if (Op.isReg()) {
+      MachineInstr *Def = MRI->getVRegDef(Op.getReg());
+      if (Def->getOpcode() == TPC::MOVsip && !TII->isPredicated(*Def))
+        return Def->getOperand(1);
+    }
+    return Op;
+  };
+  bool SameStart = true;
+  for (unsigned I = 1, E = Phi->getNumOperands(); I < E; I += 2) {
+    if (L->contains(Phi->getOperand(I + 1).getMBB()))
+      continue;
+    const MachineOperand S = startOf(Phi->getOperand(I));
+    const MachineOperand S0 = startOf(Start);
+    if (S.isImm() != S0.isImm() || (S.isImm() && S.getImm() != S0.getImm()) ||
+        (S.isReg() && S.getReg() != S0.getReg()))
+      SameStart = false;
+  }
+  SmallVector<std::pair<Register, MachineBasicBlock *>, 4> StartIns;
+  if (!SameStart)
+    for (unsigned I = 1, E = Phi->getNumOperands(); I < E; I += 2)
+      if (!L->contains(Phi->getOperand(I + 1).getMBB()))
+        StartIns.push_back(
+            {Phi->getOperand(I).getReg(), Phi->getOperand(I + 1).getMBB()});
 
   if (Start.isReg()) {
     MachineInstr* StartDef = MRI->getVRegDef(Start.getReg());
@@ -856,6 +889,7 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
 
   LoopVars Lv;
   Lv.IsPredicated = false;
+  Lv.StartIns = StartIns;
 
   Lv.Mode = getCmpMode(Condition->getOpcode());
   if (InvertCond)
@@ -1480,23 +1514,50 @@ bool TPCHardwareLoops::convertToHardwareLoop(MachineLoop *L,
     MachineBasicBlock* Prolog = MF->CreateMachineBasicBlock();
     MF->insert(Header->getIterator(), Prolog);
 
-    // Insert loop pre-header for the prolog and rewire CFG.
-    for (MachineBasicBlock *PB : Preds) {
-      if (PB != Latch) {
-        //Patch Phis
-        for (MachineInstr& MI : Header->instrs()) {
-          if (MI.isPHI()) {
-            for (MachineOperand& MO: MI.uses()) {
-              if (MO.isMBB() && MO.getMBB() == PB) {
-                MO.setMBB(Prolog);
-              }
-            }
-          }
-        }
-
-        PB->ReplaceUsesOfBlockWith(Header, Prolog);
+    // The prolog becomes the only way into the loop. A header phi takes one
+    // value from it: the value all the ways in bring, or else a phi of their
+    // values in the prolog.
+    for (MachineInstr &MI : Header->phis()) {
+      SmallVector<unsigned, 4> Outside; // operand indexes of the values
+      for (unsigned I = 1, E = MI.getNumOperands(); I < E; I += 2)
+        if (MI.getOperand(I + 1).getMBB() != Latch)
+          Outside.push_back(I);
+      if (Outside.empty())
+        continue;
+      bool Same = llvm::all_of(Outside, [&](unsigned I) {
+        return MI.getOperand(I).getReg() == MI.getOperand(Outside[0]).getReg() &&
+               MI.getOperand(I).getSubReg() ==
+                   MI.getOperand(Outside[0]).getSubReg();
+      });
+      if (!Same) {
+        Register Merged =
+            MRI->createVirtualRegister(MRI->getRegClass(MI.getOperand(0).getReg()));
+        MachineInstrBuilder PHI = BuildMI(*Prolog, Prolog->begin(), MI.getDebugLoc(),
+                                          TII->get(TargetOpcode::PHI), Merged);
+        for (unsigned I : Outside)
+          PHI.add(MI.getOperand(I)).addMBB(MI.getOperand(I + 1).getMBB());
+        MI.getOperand(Outside[0]).setReg(Merged);
+        MI.getOperand(Outside[0]).setSubReg(0);
+      }
+      MI.getOperand(Outside[0] + 1).setMBB(Prolog);
+      for (unsigned I : llvm::reverse(llvm::drop_begin(Outside))) {
+        MI.removeOperand(I + 1);
+        MI.removeOperand(I);
       }
     }
+    // The counter's phi is gone: merge its starts the same way.
+    if (!Lv->StartIns.empty()) {
+      Register Merged = MRI->createVirtualRegister(&TPC::SRFRegClass);
+      MachineInstrBuilder PHI = BuildMI(*Prolog, Prolog->begin(), DebugLoc(),
+                                        TII->get(TargetOpcode::PHI), Merged);
+      for (auto &[Reg, MBB] : Lv->StartIns)
+        PHI.addReg(Reg).addMBB(MBB);
+      Lv->StartSel = false;
+      Lv->Start.Reg = Merged;
+    }
+    for (MachineBasicBlock *PB : Preds)
+      if (PB != Latch)
+        PB->ReplaceUsesOfBlockWith(Header, Prolog);
 
     Prolog->addSuccessor(Header, BranchProbability::getOne());
     MachineLoop *ParentLoop = L->getParentLoop();

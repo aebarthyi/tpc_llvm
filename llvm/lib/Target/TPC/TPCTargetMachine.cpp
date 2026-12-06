@@ -44,6 +44,7 @@ extern "C" void LLVMInitializeTPCTarget() {
   initializeTPCPredicateOptimizerPass(Registry);
   initializeTPCIncMergerPass(Registry);
   initializeTPCLocalMemoryForwardingPass(Registry);
+  initializeTPCHardwareLoopsPass(Registry); // for -run-pass=tpc-hardware-loops
   initializeTPCOptimizeHWLoopsGuardsPass(Registry);
   initializeTPCModuloScheduleSetupPass(Registry);
   initializeTPCModuloScheduleFinishPass(Registry);

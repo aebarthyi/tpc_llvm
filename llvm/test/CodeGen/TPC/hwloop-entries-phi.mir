@@ -1,0 +1,392 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpc-hardware-loops -verify-machineinstrs %s -o - | FileCheck %s
+# RUN: sed 's/%62:srf = MOVsip 0,/%62:srf = MOVsip 4,/' %s | \
+# RUN:   llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpc-hardware-loops -verify-machineinstrs -x mir - -o - | \
+# RUN:   FileCheck %s --check-prefix=STARTS
+
+# A hardware loop entered from four blocks (the arms of a switch that picks
+# its starting vector), as in Gaudium's gdn_chunk_gaudi2.c. TPCHardwareLoops
+# gives it a pre-header with the LOOP that every arm enters. The header phi
+# took each arm's vector from that one block, so that the verifier stopped
+# ("Virtual register defs don't dominate all uses") and a build without
+# assertions used one arm's vector for all four. The pre-header now merges
+# them in a phi. In the second run one arm starts the counter at 4, the others
+# at 0, and the LOOP starts from a phi of the four starts instead of one of
+# them.
+#
+# Made from this kernel (tpc-clang -O2 -emit-llvm, llc -stop-before=tpc-hardware-loops):
+#   void main(tensor in, tensor out, int n) {
+#     int5 c = {0, 0, 0, 0, 0};
+#     const float64 x = v_f32_ld_tnsr_b(c, in);
+#     for (int g = 0; g < n; ++g) {
+#       float64 r;
+#       switch (g & 3) {
+#       case 0: r = REP(x, 0); break;    // v_f32_mov_dual_group_all_b
+#       case 1: r = REP(x, 1); break;
+#       case 2: r = REP(x, 2); break;
+#       default: r = REP(x, 3);
+#       }
+#   #pragma unroll 1
+#       for (int t = 0; t < 16; ++t) {
+#         int5 o = {0, t, g, 0, 0};
+#         v_f32_st_tnsr(o, out, r);
+#         r = r + 1.0f;
+#       }
+#     }
+#   }
+
+# CHECK-LABEL: name: main
+# CHECK:       bb.13:
+# CHECK-NEXT:    successors: %bb.9(0x80000000), %bb.10(0x00000000)
+# CHECK:         [[R:%[0-9]+]]:vrf = PHI %6, %bb.8, %5, %bb.6, %4, %bb.7, %2, %bb.4
+# CHECK-NEXT:    LOOPiii 0, 16, 1, 2, %bb.10, implicit-def $s33
+# CHECK:       bb.9.for.body6:
+# CHECK:         %9:vrf = PHI [[R]], %bb.13, %10, %bb.9{{$}}
+
+# STARTS-LABEL: name: main
+# STARTS:       bb.13:
+# STARTS-NEXT:    successors: %bb.9(0x80000000), %bb.10(0x00000000)
+# STARTS:         [[S:%[0-9]+]]:srf = PHI %53, %bb.8, %56, %bb.6, %59, %bb.7, %62, %bb.4
+# STARTS-NEXT:    [[R:%[0-9]+]]:vrf = PHI %6, %bb.8, %5, %bb.6, %4, %bb.7, %2, %bb.4
+# STARTS-NEXT:    LOOPsii [[S]], 16, 1, 2, %bb.10, implicit-def $s33
+# STARTS:       bb.9.for.body6:
+# STARTS:         %9:vrf = PHI [[R]], %bb.13, %10, %bb.9{{$}}
+
+--- |
+  ; ModuleID = 'small.ll'
+  source_filename = "small.c"
+  target datalayout = "e-p0:32:32:32-p1:32:32:32-p2:32:32:32-p3:64:64:64-i32:32:32-n8:16:32-f16:16:16-f32:32:32-v160:32:32-v256:2048:2048-v2048:2048:2048-v4096:2048:2048-v8192:2048:2048"
+  target triple = "tpc"
+  
+  @tpc_compiler = private constant [1173 x i8] c"\22-cc1\22 \22-triple\22 \22tpc\22 \22-O2\22 \22-emit-llvm\22 \22-disable-free\22 \22-clear-ast-before-backend\22 \22-main-file-name\22 \22small.c\22 \22-mrelocation-model\22 \22static\22 \22-mframe-pointer=all\22 \22-fmath-errno\22 \22-ffp-contract=on\22 \22-fno-rounding-math\22 \22-mconstructor-aliases\22 \22-instr-compress\22 \22-Wfloat-conversion\22 \22-Wmissing-braces\22 \22-Wuninitialized\22 \22-Werror=implicit-function-declaration\22 \22-fembed-bitcode=bitcode\22 \22-float8\22 \22-bfloat16\22 \22-slm\22 \2216\22 \22-mllvm\22 \22-simplifycfg-sink-common=false\22 \22-mllvm\22 \22-enable-load-pre=false\22 \22-max-tensors\22 \2216\22 \22-tpc-special\22 \22-mlink-builtin-bitcode\22 \22/home/aebarthyi/tpc_llvm/build-port/lib/clang/23/lib/tpc-library-gaudi2.bc\22 \22-mllvm\22 \22-dontAnalysis=1\22 \22-target-cpu\22 \22gaudi2\22 \22-instr-compress\22 \22-debugger-tuning=gdb\22 \22-fdebug-compilation-dir=/tmp/claude-1000/-home-aebarthyi-tpc-llvm/6cd49257-a7c6-4423-9abe-e99c3057c51b/scratchpad/issue/t1\22 \22-fcoverage-compilation-dir=/tmp/claude-1000/-home-aebarthyi-tpc-llvm/6cd49257-a7c6-4423-9abe-e99c3057c51b/scratchpad/issue/t1\22 \22-resource-dir\22 \22/home/aebarthyi/tpc_llvm/build-port/lib/clang/23\22 \22-std=rc99\22 \22-ferror-limit\22 \2219\22 \22-fgnuc-version=4.2.1\22 \22-fskip-odr-check-in-gmf\22 \22-faddrsig\22 \22-o\22 \22small.ll\22 \22-x\22 \22c\22 \22small.c\22", section ".tpc_compiler"
+  @llvm.compiler.used = appending global [1 x ptr] [ptr @tpc_compiler], section "llvm.metadata"
+  
+  ; Function Attrs: nounwind memory(write)
+  define dso_local void @main(i32 noundef %n) local_unnamed_addr #0 {
+  entry:
+    %0 = tail call <64 x float> @llvm.tpc.ld.tnsr.v64f32.i1(<5 x i32> zeroinitializer, i8 0, i32 0, <64 x float> undef, i1 true, i1 false)
+    %cmp28 = icmp sgt i32 %n, 0
+    br i1 %cmp28, label %for.body.preheader, label %for.cond.cleanup
+  
+  for.body.preheader:                               ; preds = %entry
+    br label %for.body
+  
+  for.cond.cleanup:                                 ; preds = %for.cond.cleanup5, %entry
+    ret void
+  
+  for.body:                                         ; preds = %for.cond.cleanup5, %for.body.preheader
+    %g.029 = phi i32 [ %inc11, %for.cond.cleanup5 ], [ 0, %for.body.preheader ]
+    %and = and i32 %g.029, 3
+    switch i32 %and, label %default.unreachable31 [
+      i32 0, label %sw.bb
+      i32 1, label %sw.bb1
+      i32 2, label %sw.bb2
+      i32 3, label %sw.default
+    ]
+  
+  sw.bb:                                            ; preds = %for.body
+    %1 = tail call <64 x float> @llvm.tpc.mov.dual.group.all.v64f32.i1(<64 x float> %0, i32 -1, i32 0, i32 16711680, <64 x float> %0, i1 true, i1 false)
+    br label %for.body6.preheader
+  
+  for.body6.preheader:                              ; preds = %sw.default, %sw.bb2, %sw.bb1, %sw.bb
+    %r.126.ph = phi <64 x float> [ %1, %sw.bb ], [ %2, %sw.bb1 ], [ %3, %sw.bb2 ], [ %4, %sw.default ]
+    br label %for.body6
+  
+  sw.bb1:                                           ; preds = %for.body
+    %2 = tail call <64 x float> @llvm.tpc.mov.dual.group.all.v64f32.i1(<64 x float> %0, i32 -1, i32 85, i32 16711680, <64 x float> %0, i1 true, i1 false)
+    br label %for.body6.preheader
+  
+  sw.bb2:                                           ; preds = %for.body
+    %3 = tail call <64 x float> @llvm.tpc.mov.dual.group.all.v64f32.i1(<64 x float> %0, i32 -1, i32 170, i32 16711680, <64 x float> %0, i1 true, i1 false)
+    br label %for.body6.preheader
+  
+  default.unreachable31:                            ; preds = %for.body
+    unreachable
+  
+  sw.default:                                       ; preds = %for.body
+    %4 = tail call <64 x float> @llvm.tpc.mov.dual.group.all.v64f32.i1(<64 x float> %0, i32 -1, i32 255, i32 16711680, <64 x float> %0, i1 true, i1 false)
+    br label %for.body6.preheader
+  
+  for.cond.cleanup5:                                ; preds = %for.body6
+    %inc11 = add nuw nsw i32 %g.029, 1
+    %exitcond30.not = icmp eq i32 %inc11, %n
+    br i1 %exitcond30.not, label %for.cond.cleanup, label %for.body
+  
+  for.body6:                                        ; preds = %for.body6, %for.body6.preheader
+    %t.027 = phi i32 [ %inc, %for.body6 ], [ 0, %for.body6.preheader ]
+    %r.126 = phi <64 x float> [ %add, %for.body6 ], [ %r.126.ph, %for.body6.preheader ]
+    %5 = insertelement <5 x i32> <i32 0, i32 poison, i32 poison, i32 0, i32 0>, i32 %t.027, i64 1
+    %vecinit9 = insertelement <5 x i32> %5, i32 %g.029, i64 2
+    tail call void @llvm.tpc.st.tnsr.v64f32(<5 x i32> %vecinit9, i8 1, <64 x float> %r.126, i32 0, i1 true, i1 false)
+    %add = fadd <64 x float> %r.126, splat (float 1.000000e+00)
+    %inc = add nuw nsw i32 %t.027, 1
+    %exitcond.not = icmp eq i32 %inc, 16
+    br i1 %exitcond.not, label %for.cond.cleanup5, label %for.body6, !llvm.loop !9
+  }
+  
+  ; Function Attrs: nounwind willreturn memory(none)
+  declare <64 x float> @llvm.tpc.ld.tnsr.v64f32.i1(<5 x i32>, i8, i32, <64 x float>, i1, i1) #1
+  
+  ; Function Attrs: nounwind willreturn memory(none)
+  declare <64 x float> @llvm.tpc.mov.dual.group.all.v64f32.i1(<64 x float>, i32, i32, i32, <64 x float>, i1, i1) #1
+  
+  ; Function Attrs: nounwind willreturn memory(write)
+  declare void @llvm.tpc.st.tnsr.v64f32(<5 x i32>, i8, <64 x float>, i32, i1, i1) #2
+  
+  attributes #0 = { nounwind memory(write) "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="gaudi2" "target-features"="+gaudi2" "tpc-kernel"="true" "uniform-work-group-size" }
+  attributes #1 = { nounwind willreturn memory(none) "target-cpu"="gaudi2" }
+  attributes #2 = { nounwind willreturn memory(write) "target-cpu"="gaudi2" }
+  
+  !llvm.module.flags = !{!0}
+  !llvm.ident = !{!1, !2}
+  !llvm.errno.tbaa = !{!3}
+  !llvm.tpc.scalar_data = !{!8}
+  !llvm.tpc.vector_data = !{!8}
+  
+  !0 = !{i32 7, !"frame-pointer", i32 2}
+  !1 = !{!"clang version 23.1.5 (git@github.com:aebarthyi/tpc_llvm.git 6cb72750b87f034e7668dcfcd21f820596b66374)"}
+  !2 = !{!"clang version 23.1.5 (git@github.com:aebarthyi/tpc_llvm.git 6821e2b07ded106ad42df234be3e0988a87a62bd)"}
+  !3 = !{!4, !5, i64 0}
+  !4 = !{!"__libc_errno", !5, i64 0}
+  !5 = !{!"int", !6, i64 0}
+  !6 = !{!"omnipotent char", !7, i64 0}
+  !7 = !{!"Simple C/C++ TBAA"}
+  !8 = !{i32 0}
+  !9 = distinct !{!9, !10}
+  !10 = !{!"llvm.loop.unroll.disable"}
+...
+---
+name:            main
+alignment:       2
+exposesReturnsTwice: false
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+tracksRegLiveness: true
+hasWinCFI:       false
+noPhis:          false
+isSSA:           true
+noVRegs:         false
+hasFakeUses:     false
+callsEHReturn:   false
+callsUnwindInit: false
+hasEHContTarget: false
+hasEHScopes:     false
+hasEHFunclets:   false
+isOutlined:      false
+debugInstrRef:   false
+failsVerification: false
+tracksDebugUserValues: false
+registers:
+  - { id: 0, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 1, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 2, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 3, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 4, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 5, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 6, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 7, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 8, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 9, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 10, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 11, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 12, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 13, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 14, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 15, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 16, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 17, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 18, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 19, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 20, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 21, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 22, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 23, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 24, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 25, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 26, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 27, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 28, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 29, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 30, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 31, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 32, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 33, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 34, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 35, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 36, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 37, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 38, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 39, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 40, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 41, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 42, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 43, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 44, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 45, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 46, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 47, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 48, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 49, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 50, class: sprf, preferred-register: '', flags: [  ] }
+  - { id: 51, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 52, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 53, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 54, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 55, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 56, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 57, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 58, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 59, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 60, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 61, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 62, class: srf, preferred-register: '', flags: [  ] }
+  - { id: 63, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 64, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 65, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 66, class: vrf, preferred-register: '', flags: [  ] }
+  - { id: 67, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 68, class: irf, preferred-register: '', flags: [  ] }
+  - { id: 69, class: irf, preferred-register: '', flags: [  ] }
+liveins:
+  - { reg: '$s0', virtual-reg: '%12' }
+frameInfo:
+  isFrameAddressTaken: false
+  isReturnAddressTaken: false
+  hasStackMap:     false
+  hasPatchPoint:   false
+  stackSize:       0
+  offsetAdjustment: 0
+  maxAlignment:    1
+  adjustsStack:    false
+  hasCalls:        false
+  framePointerPolicy: all
+  stackProtector:  ''
+  functionContext: ''
+  maxCallFrameSize: 4294967295
+  cvBytesOfCalleeSavedRegisters: 0
+  hasOpaqueSPAdjustment: false
+  hasVAStart:      false
+  hasMustTailInVarArgFunc: false
+  hasTailCall:     false
+  isCalleeSavedInfoValid: false
+  localFrameSize:  0
+fixedStack:      []
+stack:           []
+entry_values:    []
+callSites:       []
+debugValueSubstitutions: []
+constants:       []
+machineFunctionInfo: {}
+body:             |
+  bb.0.entry:
+    successors: %bb.1(0x50000000), %bb.2(0x30000000)
+    liveins: $s0
+  
+    frame-setup CACHE_INVALIDATE 4, $sprf_true, 0
+    %12:srf = COPY $s0
+    %18:sprf = IMPLICIT_DEF
+    %17:sprf = CMP_LESSsip %12, 1, 2, 0, %18, $sprf_true, 0
+    JMPR %bb.2, %17, 0
+  
+  bb.1.for.body.preheader:
+    successors: %bb.3(0x80000000)
+  
+    %14:irf = IMPLICIT_DEF
+    %13:irf = SET_INDX_ld_ip %14, 0, 31, 0, $sprf_true, 0
+    %16:vrf = IMPLICIT_DEF
+    %0:vrf = LD_TNSRvp %13, 0, 0, %16, $sprf_true, 0
+    %20:srf = IMPLICIT_DEF
+    %19:srf = MOVsip 0, 2, 0, %20, $sprf_true, 0
+    %22:srf = IMPLICIT_DEF
+    %24:sprf = IMPLICIT_DEF
+    %28:sprf = IMPLICIT_DEF
+    %61:srf = IMPLICIT_DEF
+    %58:srf = IMPLICIT_DEF
+    %38:irf = IMPLICIT_DEF
+    %67:irf = SET_INDX_ld_ip %38, 0, 25, 0, $sprf_true, 0
+    %44:vrf = IMPLICIT_DEF
+    %45:srf = IMPLICIT_DEF
+    %47:sprf = IMPLICIT_DEF
+    %48:srf = IMPLICIT_DEF
+    %50:sprf = IMPLICIT_DEF
+    %26:sprf = IMPLICIT_DEF
+    %63:vrf = IMPLICIT_DEF
+    %5:vrf = MOV_DUAL_GROUP_ALLp %0, -1, 16755201, 0, %63, $sprf_true, 0
+    %55:srf = IMPLICIT_DEF
+    %64:vrf = IMPLICIT_DEF
+    %6:vrf = MOV_DUAL_GROUP_ALLp %0, -1, 16776961, 0, %64, $sprf_true, 0
+    %52:srf = IMPLICIT_DEF
+  
+  bb.3.for.body:
+    successors: %bb.12(0x40000000), %bb.13(0x40000000)
+  
+    %1:srf = PHI %19, %bb.1, %7, %bb.10
+    %21:srf = ANDsip %1, 3, 2, 0, %22, $sprf_true, 0
+    %23:sprf = CMP_GRTsip %21, 1, 2, 0, %24, $sprf_true, 0
+    JMPR %bb.13, %23, 0
+  
+  bb.12.for.body:
+    successors: %bb.4(0x40000000), %bb.6(0x40000000)
+  
+    %27:sprf = CMP_EQsip %21, 0, 2, 0, %28, $sprf_true, 0
+    JMPR %bb.6, %27, 1
+  
+  bb.4.sw.bb:
+    successors: %bb.11(0x80000000)
+  
+    %65:vrf = IMPLICIT_DEF
+    %2:vrf = MOV_DUAL_GROUP_ALLp %0, -1, 16711681, 0, %65, $sprf_true, 0
+    %62:srf = MOVsip 0, 2, 0, %61, $sprf_true, 0
+    JMPR_u %bb.11
+  
+  bb.13.for.body:
+    successors: %bb.7(0x40000000), %bb.9(0x40000000)
+  
+    %25:sprf = CMP_EQsip %21, 2, 2, 0, %26, $sprf_true, 0
+    JMPR %bb.9, %25, 1
+  
+  bb.7.sw.bb2:
+    successors: %bb.11(0x80000000)
+  
+    %56:srf = MOVsip 0, 2, 0, %55, $sprf_true, 0
+    JMPR_u %bb.11
+  
+  bb.6.sw.bb1:
+    successors: %bb.11(0x80000000)
+  
+    %66:vrf = IMPLICIT_DEF
+    %4:vrf = MOV_DUAL_GROUP_ALLp %0, -1, 16733441, 0, %66, $sprf_true, 0
+    %59:srf = MOVsip 0, 2, 0, %58, $sprf_true, 0
+    JMPR_u %bb.11
+  
+  bb.9.sw.default:
+    successors: %bb.11(0x80000000)
+  
+    %53:srf = MOVsip 0, 2, 0, %52, $sprf_true, 0
+  
+  bb.11.for.body6:
+    successors: %bb.10(0x04000000), %bb.11(0x7c000000)
+  
+    %8:srf = PHI %53, %bb.9, %11, %bb.11, %56, %bb.7, %59, %bb.6, %62, %bb.4
+    %9:vrf = PHI %6, %bb.9, %10, %bb.11, %5, %bb.7, %4, %bb.6, %2, %bb.4
+    %39:irf = SET_INDX_ld_rp %67, %8, 2, 0, $sprf_true, 0
+    %40:irf = SET_INDX_ld_rp %39, %1, 4, 0, $sprf_true, 0
+    ST_TNSRvp %40, 1, %9, 0, $sprf_true, 0 :: (store (s2048), align 4, addrspace 3)
+    %10:vrf = ADDvip %9, 1065353216, 0, 0, %44, $sprf_true, 0
+    %11:srf = nuw nsw ADDsip %8, 1, 2, 0, %45, $sprf_true, 0
+    %46:sprf = CMP_EQsip %11, 16, 2, 0, %47, $sprf_true, 0
+    JMPR %bb.11, %46, 1
+  
+  bb.10.for.cond.cleanup5:
+    successors: %bb.2(0x04000000), %bb.3(0x7c000000)
+  
+    %7:srf = nuw nsw ADDsip %1, 1, 2, 0, %48, $sprf_true, 0
+    %49:sprf = CMP_EQssp %7, %12, 2, 0, %50, $sprf_true, 0
+    JMPR %bb.3, %49, 1
+  
+  bb.2.for.cond.cleanup:
+    HALTs
+  
+  bb.8.default.unreachable31:
+...

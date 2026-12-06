@@ -185,6 +185,7 @@ public:
 };
 
 FunctionPass *createTPCHardwareLoops();
+void initializeTPCHardwareLoopsPass(PassRegistry &);
 FunctionPass *createTPCOptimizeHWLoopsGuards();
 void initializeTPCOptimizeHWLoopsGuardsPass(PassRegistry &);
 FunctionPass *createTPCModuloScheduleSetup();
