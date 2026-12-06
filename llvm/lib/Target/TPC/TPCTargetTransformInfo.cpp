@@ -216,6 +216,36 @@ static uint64_t freeVectorMemory(const Function &F, const TPCSubtarget &ST,
   return Used < Max ? Max - Used : 0;
 }
 
+// Whether loop L loads or stores vector local memory itself: local vector
+// data (address space 2) or the ld_l_v / st_l_v builtins.
+static bool accessesVectorMemory(const Loop &L) {
+  for (const BasicBlock *BB : L.blocks())
+    for (const Instruction &I : *BB) {
+      if (auto *LI = dyn_cast<LoadInst>(&I);
+          LI && LI->getPointerAddressSpace() == AddressSpace::LOCAL_VECTOR)
+        return true;
+      if (auto *SI = dyn_cast<StoreInst>(&I);
+          SI && SI->getPointerAddressSpace() == AddressSpace::LOCAL_VECTOR)
+        return true;
+      if (auto *II = dyn_cast<IntrinsicInst>(&I))
+        switch (II->getIntrinsicID()) {
+        case Intrinsic::tpc_ld_l_v:
+        case Intrinsic::tpc_ld_l_v_low:
+        case Intrinsic::tpc_ld_l_v_high:
+        case Intrinsic::tpc_st_l_v:
+        case Intrinsic::tpc_st_l_v_ofs:
+        case Intrinsic::tpc_st_l_v_low:
+        case Intrinsic::tpc_st_l_v_low_ofs:
+        case Intrinsic::tpc_st_l_v_high:
+        case Intrinsic::tpc_st_l_v_high_ofs:
+          return true;
+        default:
+          break;
+        }
+    }
+  return false;
+}
+
 namespace {
 struct VectorPressure {
   unsigned Through = 0; // defined outside the loop and live across it
@@ -381,10 +411,14 @@ void TPCTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
   // only as far as its copies fit, which also makes gdn_fused and kda_verify
   // 11-17% faster. With room to spare, the spills cost less than the overlap
   // of the copies gains (attn_dec_comb is 22% faster with 4 copies than with
-  // 2, despite 30 more spills).
+  // 2, despite 30 more spills), unless the loop itself loads and stores VLM:
+  // the spills then wait on its accesses whatever the room. Gaudium's
+  // gdn_f32 updates a 64 KB state in VLM, 16 KB left: its 4 copies of the
+  // update loop spilled 170 vectors and ran 1.9x as long.
   if (ChainUnrollSpillRoom && ChainUnrollVectorRegs &&
-      freeVectorMemory(*L->getHeader()->getParent(), *ST,
-                       TLI->getTargetMachine()) < ChainUnrollSpillRoom) {
+      (accessesVectorMemory(*L) ||
+       freeVectorMemory(*L->getHeader()->getParent(), *ST,
+                        TLI->getTargetMachine()) < ChainUnrollSpillRoom)) {
     VectorPressure VP = estimateVectorPressure(L);
     unsigned Max = Count;
     while (Count >= 2 && VP.unrolled(Count) > ChainUnrollVectorRegs)
