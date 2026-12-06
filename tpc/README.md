@@ -242,7 +242,7 @@ comment.
 
 `release/VERSION` is the release number (MAJOR.MINOR.PATCH). A release build
 shows it after the TPC version: `tpc-clang --version` prints `TPC C/C++
-compiler version 2.7.33 (tpc-llvm 1.0.0)`; other builds print the TPC version
+compiler version 2.7.33 (tpc-llvm 1.1.0)`; other builds print the TPC version
 only. `release/build-deb.sh` builds the packages for the Ubuntu release it
 runs on, x86-64 only, since a binary needs the glibc of the release it was
 built on or newer; `release/in-container.sh` runs it in a docker or podman
@@ -269,7 +269,7 @@ To make a release:
    on a machine whose glibc is at least the package's:
 
    ```sh
-   mkdir pkg && tar -C pkg -xzf dist/tpc-llvm-1.0.0-ubuntu-22.04-x86_64.tar.gz
+   mkdir pkg && tar -C pkg -xzf dist/tpc-llvm-1.1.0-ubuntu-22.04-x86_64.tar.gz
    for o in 0 1 2 3; do
      tpc/port-tools/objcmp.py build/bin/tpc-clang pkg/tpc-llvm/bin/tpc-clang \
        -j 8 --cflags=-O$o
