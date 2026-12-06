@@ -1846,9 +1846,6 @@ static TPCLatencyEvaluation::OperandID getOperandId(const TPCSubtarget &Subtarge
 ///
 bool TPCInstrInfo::isConditionalChain(const MachineInstr &DefMI,
                                       const MachineInstr &UseMI) const {
-  const MachineFunction &MF = *DefMI.getParent()->getParent();
-  const MachineRegisterInfo &MRI = MF.getRegInfo();
-
   // dest, income, ..., pred, polarity
   if (UseMI.getNumDefs() != 1 || UseMI.getNumOperands() < 4) 
     return false;
@@ -1876,20 +1873,28 @@ bool TPCInstrInfo::isConditionalChain(const MachineInstr &DefMI,
   if (DefPredicate.getReg() != UsePredicate.getReg())
     return false;
 
+  // The use must follow the definition in its block, the predicate live and
+  // unchanged in between. The predicate's use list is in no set order, so
+  // walking it to find the two made the chain, and the code, depend on where
+  // earlier passes had put the operands: math_log_bf16 compiled to different
+  // code from run to run. A bundle's header repeats its instructions' operands
+  // (the use's kill of the predicate too): the instructions themselves count.
+  if (DefMI.getParent() != UseMI.getParent())
+    return false;
+  const TargetRegisterInfo *TRI = &getRegisterInfo();
+  Register Pred = DefPredicate.getReg();
   bool UseFound = false;
-  bool DefFound = false;
-  for (const MachineOperand &U : MRI.use_operands(DefPredicate.getReg())) {
-    if (DefFound) {
-      if (U.getParent() == &UseMI) {
-        UseFound = true;
-        break;
-      }
-      if (U.isKill())
-        break;
-    } else {
-      if (U.getParent() == &DefMI)
-        DefFound = true;
+  for (auto I = std::next(DefMI.getIterator()),
+            E = DefMI.getParent()->instr_end();
+       I != E; ++I) {
+    if (&*I == &UseMI) {
+      UseFound = true;
+      break;
     }
+    if (I->isBundle())
+      continue;
+    if (I->killsRegister(Pred, TRI) || I->modifiesRegister(Pred, TRI))
+      break;
   }
   if (!UseFound)
     return false;
