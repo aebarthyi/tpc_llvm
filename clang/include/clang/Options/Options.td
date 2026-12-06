@@ -2431,6 +2431,12 @@ def : Flag<["-"], "fno-expensive-optimizations">, Group<clang_ignored_gcc_optimi
 def fextdirs_EQ : Joined<["-"], "fextdirs=">, Group<f_Group>;
 def : Flag<["-"], "fdefer-pop">, Group<clang_ignored_gcc_optimization_f_Group>;
 def : Flag<["-"], "fno-defer-pop">, Group<clang_ignored_gcc_optimization_f_Group>;
+// Habana's tpc-clang, from LLVM 14, still has the loop reroller, and kernels
+// pass -fno-reroll-loops to keep their hand-unrolled loops. The fork has none
+// (LLVM removed it): -fno-reroll-loops asks for what it does anyway, and
+// -freroll-loops is reported as not supported.
+def : Flag<["-"], "fno-reroll-loops">, Group<clang_ignored_f_Group>;
+def : Flag<["-"], "freroll-loops">, Group<clang_ignored_gcc_optimization_f_Group>;
 def : Flag<["-"], "fextended-identifiers">, Group<clang_ignored_f_Group>;
 def : Flag<["-"], "fno-extended-identifiers">, Group<f_Group>,
   Flags<[Unsupported]>;
