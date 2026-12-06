@@ -3822,6 +3822,13 @@ def : Pat<(i8 (trunc (i16 (ctpop i16:$src)))),
           (i8 (POPCNTsp i16:$src, OpType.INT16, SW.SET, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
 def : Pat<(i8 (trunc (i32 (ctpop i32:$src)))),
           (i8 (POPCNTsp i32:$src, OpType.INT32, SW.SET, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+// The count fills the whole register (popcnt.i32 of 0xffffffff gives 0x20),
+// so it is also the wider result: s_u32_popcnt(x, SW_COUNT_ONES) used as an
+// int becomes a plain i32 ctpop once the truncation and extension fold away.
+def : Pat<(i32 (ctpop i32:$src)),
+          (i32 (POPCNTsp i32:$src, OpType.INT32, SW.SET, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+def : Pat<(i16 (ctpop i16:$src)),
+          (i16 (POPCNTsp i16:$src, OpType.INT16, SW.SET, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
 
 
 //------ FIND_FIRST ------------------------------------------------------------

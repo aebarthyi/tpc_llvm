@@ -80,6 +80,9 @@ KNOWN_PARITY = {
     # compiler segfaults; the fork reports the function (the baseline crashed
     # in the Globalizer).
     ("clang/test/RC99/regression/undefined-call-memory-arg.c", "gaudi2"): ("crash", "error"),
+    # s_u16_popcnt used as an int: Habana's compiler cannot select the i16
+    # ctpop instcombine makes of it (nor could the baseline, nor the i32 one).
+    ("clang/test/RC99/regression/popcnt-int-result.c", "gaudi2"): ("error", "ok"),
     # 512-lane f8 conversions: Habana's compiler crashes, the fork converts
     # each half (the baseline asserted).
     **{(f"clang/test/RC99/Intrinsics/convert_to/{name}.c", arch): ("crash", "ok")
