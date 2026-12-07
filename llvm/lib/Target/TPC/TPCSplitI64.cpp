@@ -92,6 +92,10 @@ namespace {
 // "proves" anything (an instruction-simplifying folder folded a switch case
 // on a value computed in the loop to false). The new instructions are
 // simplified once every phi is complete. The inserter records them.
+//
+// No call here has two arguments that each create an instruction: C++ leaves
+// their order open, and GCC and clang choose differently, so the generated
+// code would depend on the compiler that built this one.
 using Builder = IRBuilder<ConstantFolder, IRBuilderCallbackInserter>;
 
 struct Halves {
@@ -359,8 +363,8 @@ void Splitter::retype(Instruction &I) {
     auto &S = cast<SelectInst>(I);
     if (S.getCondition()->getType()->isVectorTy())
       break;
-    setVec(I, B.CreateSelect(S.getCondition(), getVec(S.getTrueValue()),
-                             getVec(S.getFalseValue()), S.getName()));
+    Value *T = getVec(S.getTrueValue()), *E = getVec(S.getFalseValue());
+    setVec(I, B.CreateSelect(S.getCondition(), T, E, S.getName()));
     return;
   }
   case Instruction::Freeze:
@@ -368,13 +372,14 @@ void Splitter::retype(Instruction &I) {
     return;
   case Instruction::And:
   case Instruction::Or:
-  case Instruction::Xor:
+  case Instruction::Xor: {
     // Word by word; InstCombine moves such operations of an int64 view
     // across its bitcast.
+    Value *L = getVec(I.getOperand(0)), *R = getVec(I.getOperand(1));
     setVec(I, B.CreateBinOp(static_cast<Instruction::BinaryOps>(I.getOpcode()),
-                            getVec(I.getOperand(0)), getVec(I.getOperand(1)),
-                            I.getName()));
+                            L, R, I.getName()));
     return;
+  }
   case Instruction::BitCast: {
     Value *Src = I.getOperand(0);
     if (isV64(&I)) {
@@ -455,15 +460,17 @@ Halves Splitter::shift(Builder &B, unsigned Opcode, Halves A, Value *Amount) {
     if (Opcode == Instruction::Shl) {
       if (N >= 32)
         return {B.getInt32(0), B.CreateShl(A.Lo, N - 32)};
-      return {B.CreateShl(A.Lo, N),
-              B.CreateOr(B.CreateShl(A.Hi, N), B.CreateLShr(A.Lo, 32 - N))};
+      Value *Lo = B.CreateShl(A.Lo, N);
+      Value *Hi = B.CreateShl(A.Hi, N);
+      return {Lo, B.CreateOr(Hi, B.CreateLShr(A.Lo, 32 - N))};
     }
     bool Arith = Opcode == Instruction::AShr;
     Value *Sign = Arith ? B.CreateAShr(A.Hi, 31) : B.getInt32(0);
     if (N >= 32)
       return {Arith ? B.CreateAShr(A.Hi, N - 32) : B.CreateLShr(A.Hi, N - 32),
               Sign};
-    return {B.CreateOr(B.CreateLShr(A.Lo, N), B.CreateShl(A.Hi, 32 - N)),
+    Value *Lo = B.CreateLShr(A.Lo, N);
+    return {B.CreateOr(Lo, B.CreateShl(A.Hi, 32 - N)),
             Arith ? B.CreateAShr(A.Hi, N) : B.CreateLShr(A.Hi, N)};
   }
 
@@ -477,15 +484,16 @@ Halves Splitter::shift(Builder &B, unsigned Opcode, Halves A, Value *Amount) {
   Value *Less32 = B.CreateAdd(Amount, B.getInt32(-32));
   if (Opcode == Instruction::Shl) {
     Value *LoSmall = B.CreateShl(A.Lo, Amount);
-    Value *HiSmall = B.CreateOr(B.CreateShl(A.Hi, Amount),
-                                B.CreateLShr(B.CreateLShr(A.Lo, 1), Cross));
+    Value *HiSmall = B.CreateShl(A.Hi, Amount);
+    HiSmall =
+        B.CreateOr(HiSmall, B.CreateLShr(B.CreateLShr(A.Lo, 1), Cross));
     Value *HiBig = B.CreateShl(A.Lo, Less32);
     return {B.CreateSelect(Big, B.getInt32(0), LoSmall),
             B.CreateSelect(Big, HiBig, HiSmall)};
   }
   bool Arith = Opcode == Instruction::AShr;
-  Value *LoSmall = B.CreateOr(B.CreateLShr(A.Lo, Amount),
-                              B.CreateShl(B.CreateShl(A.Hi, 1), Cross));
+  Value *LoSmall = B.CreateLShr(A.Lo, Amount);
+  LoSmall = B.CreateOr(LoSmall, B.CreateShl(B.CreateShl(A.Hi, 1), Cross));
   Value *HiSmall =
       Arith ? B.CreateAShr(A.Hi, Amount) : B.CreateLShr(A.Hi, Amount);
   Value *LoBig =
@@ -498,7 +506,8 @@ Halves Splitter::shift(Builder &B, unsigned Opcode, Halves A, Value *Amount) {
 Value *Splitter::compare(Builder &B, CmpInst::Predicate P, Halves A,
                          Halves C) {
   if (P == CmpInst::ICMP_EQ || P == CmpInst::ICMP_NE) {
-    Value *Diff = B.CreateOr(B.CreateXor(A.Lo, C.Lo), B.CreateXor(A.Hi, C.Hi));
+    Value *LoDiff = B.CreateXor(A.Lo, C.Lo);
+    Value *Diff = B.CreateOr(LoDiff, B.CreateXor(A.Hi, C.Hi));
     return B.CreateICmp(P, Diff, B.getInt32(0));
   }
   // Both sign-extended from 32 bits: the low halves compare the same way.
@@ -630,7 +639,8 @@ bool Splitter::expand(Instruction &I) {
   }
   case Intrinsic::abs: {
     Value *A = II->getArgOperand(0);
-    R = B.CreateSelect(B.CreateICmpSLT(A, B.getInt64(0)), B.CreateNeg(A), A);
+    Value *Less = B.CreateICmpSLT(A, B.getInt64(0));
+    R = B.CreateSelect(Less, B.CreateNeg(A), A);
     break;
   }
   // InstCombine forms these from compares and selects, as in
@@ -639,8 +649,8 @@ bool Splitter::expand(Instruction &I) {
   case Intrinsic::uadd_sat: {
     Value *A = II->getArgOperand(0), *C = II->getArgOperand(1);
     if (ID == Intrinsic::usub_sat) {
-      R = B.CreateSelect(B.CreateICmpUGT(A, C), B.CreateSub(A, C),
-                         B.getInt64(0));
+      Value *Grt = B.CreateICmpUGT(A, C);
+      R = B.CreateSelect(Grt, B.CreateSub(A, C), B.getInt64(0));
     } else {
       Value *Sum = B.CreateAdd(A, C);
       R = B.CreateSelect(B.CreateICmpULT(Sum, A), B.getInt64(~0ULL), Sum);
@@ -653,8 +663,8 @@ bool Splitter::expand(Instruction &I) {
     Value *A = II->getArgOperand(0), *C = II->getArgOperand(1);
     bool Add = ID == Intrinsic::sadd_sat;
     Value *Res = Add ? B.CreateAdd(A, C) : B.CreateSub(A, C);
-    Value *Ovf = Add ? B.CreateAnd(B.CreateXor(A, Res), B.CreateXor(C, Res))
-                     : B.CreateAnd(B.CreateXor(A, C), B.CreateXor(A, Res));
+    Value *Ovf = B.CreateXor(A, Add ? Res : C);
+    Ovf = B.CreateAnd(Ovf, B.CreateXor(Add ? C : A, Res));
     Value *Limit = B.CreateSelect(B.CreateICmpSLT(A, B.getInt64(0)),
                                   B.getInt64(INT64_MIN), B.getInt64(INT64_MAX));
     R = B.CreateSelect(B.CreateICmpSLT(Ovf, B.getInt64(0)), Limit, Res);
@@ -678,20 +688,23 @@ bool Splitter::expand(Instruction &I) {
     Value *Amount = II->getArgOperand(2);
     if (auto *K = dyn_cast<ConstantInt>(Amount)) {
       uint64_t N = K->getZExtValue() & 63;
-      if (N == 0)
+      if (N == 0) {
         R = Left ? A : C;
-      else if (Left)
-        R = B.CreateOr(B.CreateShl(A, N), B.CreateLShr(C, 64 - N));
-      else
-        R = B.CreateOr(B.CreateShl(A, 64 - N), B.CreateLShr(C, N));
+      } else {
+        R = B.CreateShl(A, Left ? N : 64 - N);
+        R = B.CreateOr(R, B.CreateLShr(C, Left ? 64 - N : N));
+      }
     } else {
       // Shifts by N and, in two steps, by 64 - N, so that N = 0 works.
       Value *N = B.CreateAnd(Amount, 63);
       Value *M = B.CreateXor(N, 63);
-      if (Left)
-        R = B.CreateOr(B.CreateShl(A, N), B.CreateLShr(B.CreateLShr(C, 1), M));
-      else
-        R = B.CreateOr(B.CreateShl(B.CreateShl(A, 1), M), B.CreateLShr(C, N));
+      if (Left) {
+        R = B.CreateShl(A, N);
+        R = B.CreateOr(R, B.CreateLShr(B.CreateLShr(C, 1), M));
+      } else {
+        R = B.CreateShl(B.CreateShl(A, 1), M);
+        R = B.CreateOr(R, B.CreateLShr(C, N));
+      }
     }
     break;
   }
@@ -717,11 +730,12 @@ bool Splitter::splitCall(CallInst &CI, Builder &B) {
     return B.CreateBinaryIntrinsic(ID, X, ConstantInt::get(I1, ZeroPoison));
   };
   switch (II->getIntrinsicID()) {
-  case Intrinsic::ctpop:
-    set(CI, B.CreateAdd(Call(Intrinsic::ctpop, A.Lo, false),
-                        Call(Intrinsic::ctpop, A.Hi, false)),
+  case Intrinsic::ctpop: {
+    Value *Lo = Call(Intrinsic::ctpop, A.Lo, false);
+    set(CI, B.CreateAdd(Lo, Call(Intrinsic::ctpop, A.Hi, false)),
         B.getInt32(0));
     return true;
+  }
   case Intrinsic::ctlz: {
     Value *HiZero = B.CreateICmpEQ(A.Hi, B.getInt32(0));
     Value *Lo = B.CreateAdd(Call(Intrinsic::ctlz, A.Lo, false), B.getInt32(32));
@@ -737,10 +751,11 @@ bool Splitter::splitCall(CallInst &CI, Builder &B) {
     return true;
   }
   case Intrinsic::bswap:
-  case Intrinsic::bitreverse:
-    set(CI, Call(II->getIntrinsicID(), A.Hi, false),
-        Call(II->getIntrinsicID(), A.Lo, false));
+  case Intrinsic::bitreverse: {
+    Value *Lo = Call(II->getIntrinsicID(), A.Hi, false);
+    set(CI, Lo, Call(II->getIntrinsicID(), A.Lo, false));
     return true;
+  }
   default:
     return false;
   }
@@ -757,8 +772,8 @@ void Splitter::split(Instruction &I) {
   switch (Op) {
   case Instruction::Add:
   case Instruction::Sub: {
-    Halves H = carryPair(B, Op == Instruction::Sub, get(I.getOperand(0)),
-                         get(I.getOperand(1)));
+    Halves A = get(I.getOperand(0)), C = get(I.getOperand(1));
+    Halves H = carryPair(B, Op == Instruction::Sub, A, C);
     set(I, H.Lo, H.Hi);
     return;
   }
@@ -781,7 +796,8 @@ void Splitter::split(Instruction &I) {
   case Instruction::Xor: {
     auto BinOp = static_cast<Instruction::BinaryOps>(Op);
     Halves A = get(I.getOperand(0)), C = get(I.getOperand(1));
-    set(I, B.CreateBinOp(BinOp, A.Lo, C.Lo), B.CreateBinOp(BinOp, A.Hi, C.Hi));
+    Value *Lo = B.CreateBinOp(BinOp, A.Lo, C.Lo);
+    set(I, Lo, B.CreateBinOp(BinOp, A.Hi, C.Hi));
     return;
   }
   case Instruction::Shl:
@@ -795,15 +811,15 @@ void Splitter::split(Instruction &I) {
   }
   case Instruction::ICmp: {
     auto &Cmp = cast<ICmpInst>(I);
-    replace(I, compare(B, Cmp.getPredicate(), get(Cmp.getOperand(0)),
-                       get(Cmp.getOperand(1))));
+    Halves A = get(Cmp.getOperand(0)), C = get(Cmp.getOperand(1));
+    replace(I, compare(B, Cmp.getPredicate(), A, C));
     return;
   }
   case Instruction::Select: {
     auto &S = cast<SelectInst>(I);
     Halves A = get(S.getTrueValue()), C = get(S.getFalseValue());
-    set(I, B.CreateSelect(S.getCondition(), A.Lo, C.Lo),
-        B.CreateSelect(S.getCondition(), A.Hi, C.Hi));
+    Value *Lo = B.CreateSelect(S.getCondition(), A.Lo, C.Lo);
+    set(I, Lo, B.CreateSelect(S.getCondition(), A.Hi, C.Hi));
     return;
   }
   case Instruction::PHI: {
@@ -831,7 +847,8 @@ void Splitter::split(Instruction &I) {
     return;
   case Instruction::Freeze: {
     Halves A = get(I.getOperand(0));
-    set(I, B.CreateFreeze(A.Lo), B.CreateFreeze(A.Hi));
+    Value *Lo = B.CreateFreeze(A.Lo);
+    set(I, Lo, B.CreateFreeze(A.Hi));
     return;
   }
   case Instruction::Load: {
@@ -876,8 +893,8 @@ void Splitter::split(Instruction &I) {
     auto *V2 = FixedVectorType::get(I32, 2);
     if (isI64(&I)) {
       Value *V = B.CreateBitCast(I.getOperand(0), V2);
-      set(I, B.CreateExtractElement(V, uint64_t(0)),
-          B.CreateExtractElement(V, uint64_t(1)));
+      Value *Lo = B.CreateExtractElement(V, uint64_t(0));
+      set(I, Lo, B.CreateExtractElement(V, uint64_t(1)));
       return;
     }
     Halves A = get(I.getOperand(0));
@@ -1058,8 +1075,8 @@ static Function *splitArguments(Function &F) {
     Argument *Lo = &*NA++, *Hi = &*NA++;
     Lo->setName(A.getName() + ".lo");
     Hi->setName(A.getName() + ".hi");
-    Value *Wide = B.CreateOr(B.CreateZExt(Lo, A.getType()),
-                             B.CreateShl(B.CreateZExt(Hi, A.getType()), 32));
+    Value *Wide = B.CreateZExt(Lo, A.getType());
+    Wide = B.CreateOr(Wide, B.CreateShl(B.CreateZExt(Hi, A.getType()), 32));
     A.replaceAllUsesWith(Wide);
   }
   F.replaceAllUsesWith(NF);
