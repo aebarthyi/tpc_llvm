@@ -560,29 +560,30 @@ void ValueReplacer::processItem(Value *Old, Value *New) {
         (void)NewMemSet;
         DeletedInstructions.insert(MemSetCall);
       }
-      else if (FuncID == Intrinsic::memcpy) {
+      else if (auto *Copy = dyn_cast<MemTransferInst>(CI)) {
+        // memcpy or memmove.
         assert(U.getOperandNo() == 0 || U.getOperandNo() == 1);
         IRBuilder<> Builder(CI);
-        auto *MemCpyCall = cast<MemCpyInst>(CI);
-        MDNode *TBAA = MemCpyCall->getMetadata(LLVMContext::MD_tbaa);
-        MDNode *TBAAStruct = MemCpyCall->getMetadata(LLVMContext::MD_tbaa_struct);
-        MDNode *ScopeMD = MemCpyCall->getMetadata(LLVMContext::MD_alias_scope);
-        MDNode *NoAliasMD = MemCpyCall->getMetadata(LLVMContext::MD_noalias);
+        MDNode *TBAA = Copy->getMetadata(LLVMContext::MD_tbaa);
+        MDNode *TBAAStruct = Copy->getMetadata(LLVMContext::MD_tbaa_struct);
+        MDNode *ScopeMD = Copy->getMetadata(LLVMContext::MD_alias_scope);
+        MDNode *NoAliasMD = Copy->getMetadata(LLVMContext::MD_noalias);
 
         // We need to use other function due to change of argument type.
-        CallInst *NewMemCpy = Builder.CreateMemCpy(
-            MemCpyCall->getDest(), MemCpyCall->getDestAlign(),
-            MemCpyCall->getSource(), MemCpyCall->getSourceAlign(),
-            MemCpyCall->getLength(), MemCpyCall->isVolatile(),
+        CallInst *NewCopy = Builder.CreateMemTransferInst(
+            FuncID, Copy->getDest(), Copy->getDestAlign(), Copy->getSource(),
+            Copy->getSourceAlign(), Copy->getLength(), Copy->isVolatile(),
             AAMDNodes(TBAA, TBAAStruct, ScopeMD, NoAliasMD,
                       /*NoAliasAddrSpace=*/nullptr));
         DEBUG_WITH_TYPE("replacer", dbgs() << "   Replaced:\n");
-        DEBUG_WITH_TYPE("replacer", dbgs() << "     " << *NewMemCpy << "\n");
-        (void)NewMemCpy;
-        DeletedInstructions.insert(MemCpyCall);
+        DEBUG_WITH_TYPE("replacer", dbgs() << "     " << *NewCopy << "\n");
+        (void)NewCopy;
+        DeletedInstructions.insert(Copy);
       }
       else {
-        llvm_unreachable("Unexpected function call");
+        // Stop in a release build too: going on gives wrong code.
+        report_fatal_error("Cannot move the operand of '" + Callee->getName() +
+                           "' to local memory");
       }
     }
 

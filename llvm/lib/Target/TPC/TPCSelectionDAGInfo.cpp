@@ -64,16 +64,15 @@ SDValue TPCSelectionDAGInfo::EmitTargetCodeForMemset(
   return DAG.getNode(ISD::TokenFactor, dl, MVT::Other, Chains);
 }
 
-SDValue TPCSelectionDAGInfo::EmitTargetCodeForMemcpy(
-    SelectionDAG &DAG, const SDLoc &dl, SDValue Chain,
-    SDValue Dst, SDValue Src, SDValue Size,
-    Align DstAlign, Align SrcAlign, bool isVolatile, bool AlwaysInline,
-    MachinePointerInfo DstPtrInfo, MachinePointerInfo SrcPtrInfo) const {
-  // One alignment for both sides, as SelectionDAG passed before LLVM 23.
-  Align Alignment = std::min(DstAlign, SrcAlign);
-  // Only a copy of a constant size within one local memory is expanded here.
-  // Anything else (a struct copied between address spaces at -O0) is left to
-  // the generic lowering, which reports it as Habana's compiler does.
+// Expands a copy of a constant size within one local memory into loads and
+// stores of its unit. Anything else (a struct copied between address spaces at
+// -O0) is left to the generic lowering, which reports it as Habana's compiler
+// does.
+static SDValue emitLocalCopy(SelectionDAG &DAG, const SDLoc &dl, SDValue Chain,
+                             SDValue Dst, SDValue Src, SDValue Size,
+                             Align Alignment, bool MayOverlap,
+                             MachinePointerInfo DstPtrInfo,
+                             MachinePointerInfo SrcPtrInfo) {
   ConstantSDNode *SizeValue = dyn_cast<ConstantSDNode>(Size);
   if (!SizeValue || SrcPtrInfo.getAddrSpace() != DstPtrInfo.getAddrSpace())
     return SDValue();
@@ -84,21 +83,48 @@ SDValue TPCSelectionDAGInfo::EmitTargetCodeForMemcpy(
   unsigned UnitSz = (AS == 1) ? 4 : 256;
   if (Sz % UnitSz != 0)
     return SDValue();
-
-  // Prepare working variables.
   MVT VT = (AS == 1) ? MVT::i32 : MVT::v64i32;
 
-  // Move data in a loop.
-  SmallVector<SDValue, 8> Chains;
-  for (unsigned I = 0, SZ = Sz / UnitSz, Offs = 0; I != SZ; ++I, Offs += UnitSz) {
-    SDValue Value = DAG.getLoad(VT, dl, Chain,
-                                DAG.getMemBasePlusOffset(Src, TypeSize::getFixed(Offs), dl, SDNodeFlags()),
-                                SrcPtrInfo.getWithOffset(Offs), Alignment);
-    SDValue NewChain = DAG.getStore(Value.getValue(1), dl, Value,
-                                    DAG.getMemBasePlusOffset(Dst, TypeSize::getFixed(Offs), dl),
-                                    DstPtrInfo.getWithOffset(Offs), Alignment);
-    Chains.push_back(NewChain);
+  SmallVector<SDValue, 8> Values, LoadChains, StoreChains;
+  for (unsigned Offs = 0; Offs != Sz; Offs += UnitSz) {
+    SDValue Value = DAG.getLoad(
+        VT, dl, Chain,
+        DAG.getMemBasePlusOffset(Src, TypeSize::getFixed(Offs), dl),
+        SrcPtrInfo.getWithOffset(Offs), Alignment);
+    Values.push_back(Value);
+    LoadChains.push_back(Value.getValue(1));
   }
+  // When the two may overlap, a store may write what another unit's load
+  // reads: every load comes first.
+  SDValue AllLoads;
+  if (MayOverlap)
+    AllLoads = DAG.getNode(ISD::TokenFactor, dl, MVT::Other, LoadChains);
+  for (unsigned I = 0, E = Values.size(); I != E; ++I) {
+    unsigned Offs = I * UnitSz;
+    StoreChains.push_back(DAG.getStore(
+        MayOverlap ? AllLoads : LoadChains[I], dl, Values[I],
+        DAG.getMemBasePlusOffset(Dst, TypeSize::getFixed(Offs), dl),
+        DstPtrInfo.getWithOffset(Offs), Alignment));
+  }
+  return DAG.getNode(ISD::TokenFactor, dl, MVT::Other, StoreChains);
+}
 
-  return DAG.getNode(ISD::TokenFactor, dl, MVT::Other, Chains);
+SDValue TPCSelectionDAGInfo::EmitTargetCodeForMemcpy(
+    SelectionDAG &DAG, const SDLoc &dl, SDValue Chain,
+    SDValue Dst, SDValue Src, SDValue Size,
+    Align DstAlign, Align SrcAlign, bool isVolatile, bool AlwaysInline,
+    MachinePointerInfo DstPtrInfo, MachinePointerInfo SrcPtrInfo) const {
+  // One alignment for both sides, as SelectionDAG passed before LLVM 23.
+  return emitLocalCopy(DAG, dl, Chain, Dst, Src, Size,
+                       std::min(DstAlign, SrcAlign), /*MayOverlap=*/false,
+                       DstPtrInfo, SrcPtrInfo);
+}
+
+SDValue TPCSelectionDAGInfo::EmitTargetCodeForMemmove(
+    SelectionDAG &DAG, const SDLoc &dl, SDValue Chain, SDValue Dst, SDValue Src,
+    SDValue Size, Align DstAlign, Align SrcAlign, bool isVolatile,
+    MachinePointerInfo DstPtrInfo, MachinePointerInfo SrcPtrInfo) const {
+  return emitLocalCopy(DAG, dl, Chain, Dst, Src, Size,
+                       std::min(DstAlign, SrcAlign), /*MayOverlap=*/true,
+                       DstPtrInfo, SrcPtrInfo);
 }

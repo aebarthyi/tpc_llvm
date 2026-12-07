@@ -1447,6 +1447,14 @@ bool LoopIdiomRecognize::processLoopStoreOfLoopLoad(
   bool IsAtomic = TheStore->isAtomic() || TheLoad->isAtomic();
   bool UseMemMove = IsMemCpy ? Verifier.IsSameObject : LoopAccessStore;
 
+  // TPC has no memmove or memcpy to call, and its backend expands a copy of a
+  // constant size only. Keep the loop for a run-time count, and for an array
+  // moved onto itself (a window of vectors, x[i] = x[i + 1]): unrolled, it lets
+  // SROA keep the array in registers, which a memmove prevents.
+  if (TheStore->getModule()->getTargetTriple().getArch() == Triple::tpc &&
+      (UseMemMove || !isa<SCEVConstant>(BECount)))
+    return Changed;
+
   if (IsAtomic) {
     // For now don't support unordered atomic memmove.
     if (UseMemMove)
