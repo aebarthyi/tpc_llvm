@@ -3839,21 +3839,24 @@ foreach type = [i8, i16, i32, f32, bf16, f16, f8_143, f8_152] in
   def : Pat<(i8 (int_tpc_find_first type:$src, (i8 imm:$optype), (i32 imm:$sw),  i8:$income,   i1:$pred, (i1 imm:$polarity))),
             (i8 (FIND_FIRSTsp  SRF:$src,  (i8 imm:$optype), (i32 imm:$sw), SRF:$income, SPRF:$pred, (i1 imm:$polarity)))>;
 
-// Lowering of llvm.ctlz
-def : Pat<(ctlz i8:$src),
-          (i8 (FIND_FIRSTsp i8:$src,  OpType.INT8,  SW.MSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
-def : Pat<(i8 (trunc (i16 (ctlz i16:$src)))),
-          (i8 (FIND_FIRSTsp i16:$src, OpType.INT16, SW.MSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
-def : Pat<(i8 (trunc (i32 (ctlz i32:$src)))),
-          (i8 (FIND_FIRSTsp i32:$src, OpType.INT32, SW.MSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
-
-// Lowering of llvm.cttz
-def : Pat<(ctlz i8:$src),
-          (i8 (FIND_FIRSTsp i8:$src,  OpType.INT8,  (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
-def : Pat<(i8 (trunc (i16 (ctlz i16:$src)))),
-          (i8 (FIND_FIRSTsp i16:$src, OpType.INT16, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
-def : Pat<(i8 (trunc (i32 (ctlz i32:$src)))),
-          (i8 (FIND_FIRSTsp i32:$src, OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+// Lowering of llvm.ctlz and llvm.cttz. find_first returns the number of zeros
+// before the first one, in the whole register, and 255 when there is no one:
+// the min makes that the width.
+multiclass CountZerosPat<ValueType VT, bits<4> Ty, bits<4> UTy, int Width> {
+  def : Pat<(VT (ctlz_zero_poison VT:$src)),
+            (VT (FIND_FIRSTsp VT:$src, Ty, SW.FIND_ONE_MSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+  def : Pat<(VT (cttz_zero_poison VT:$src)),
+            (VT (FIND_FIRSTsp VT:$src, Ty, SW.FIND_ONE_LSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+  def : Pat<(VT (ctlz VT:$src)),
+            (VT (MINsip (VT (FIND_FIRSTsp VT:$src, Ty, SW.FIND_ONE_MSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                        (i32 Width), UTy, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+  def : Pat<(VT (cttz VT:$src)),
+            (VT (MINsip (VT (FIND_FIRSTsp VT:$src, Ty, SW.FIND_ONE_LSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                        (i32 Width), UTy, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+}
+defm : CountZerosPat<i8,  OpType.INT8,  OpType.UINT8,  8>;
+defm : CountZerosPat<i16, OpType.INT16, OpType.UINT16, 16>;
+defm : CountZerosPat<i32, OpType.INT32, OpType.UINT32, 32>;
 
 
 //------ EXTRACT_EXP -----------------------------------------------------------
@@ -6710,12 +6713,13 @@ foreach type = [v256i8, v128i16, v64i32, v64f32, v128bf16, v128f16, v128f16, v25
   def : Pat<(v256i8 (int_tpc_find_first type:$src, (i8 imm:$optype), (i32 imm:$sw), v256i8:$income, v256i1:$pred, (i1 imm:$polarity))),
             (v256i8 (FIND_FIRSTvm        VRF:$src, (i8 imm:$optype), (i32 imm:$sw),    VRF:$income,   VPRF:$pred, (i1 imm:$polarity)))>;
 }
-  //llvm ctlz
+  // llvm.ctlz and llvm.cttz, as for the scalars.
   def : Pat<(ctlz v256i8:$src),
-            (v256i8 (FIND_FIRSTvp $src, (i8 4), (i32 1), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
-  //llvm cttz
+            (v256i8 (MINvip (v256i8 (FIND_FIRSTvp $src, OpType.INT8, SW.FIND_ONE_MSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                            (i32 8), OpType.UINT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
   def : Pat<(cttz v256i8:$src),
-            (v256i8 (FIND_FIRSTvp $src, (i8 4), (i32 3), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
+            (v256i8 (MINvip (v256i8 (FIND_FIRSTvp $src, OpType.INT8, SW.FIND_ONE_LSB, (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                            (i32 8), OpType.UINT8, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0)))>;
 
 
  // llvm fminnum

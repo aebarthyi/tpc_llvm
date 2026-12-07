@@ -345,7 +345,8 @@ def SwitchVal {
 def SW {
   bits<32> ST           = 0x01;
   bits<32> SET          = 0x01;
-  bits<32> MSB          = 0x10;
+  bits<32> FIND_ONE_LSB = 0x01;
+  bits<32> FIND_ONE_MSB = 0x03;
   bits<32> FORCE_SIGN0  = 0x200;
   bits<32> INC_0        = 0;
   bits<32> INC_1        = 0x01;

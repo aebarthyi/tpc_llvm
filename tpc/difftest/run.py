@@ -89,6 +89,9 @@ KNOWN_PARITY = {
        for name in ("convert_minifloat512_to_minihalf512",
                     "convert_minihalf512_to_minifloat512")
        for arch in ("gaudi2", "gaudi3")},
+    # Scalar rotates and byte swaps: Habana's compiler and the baseline cannot
+    # select them.
+    ("clang/test/RC99/regression/bit-idioms.c", "gaudi2"): ("error", "ok"),
 }
 METADATA = b".tpc_metadata"
 METADATA_VERSION = 20

@@ -519,6 +519,19 @@ static SDValue helperExtractSubRegSDValue(unsigned subReg, const SDLoc &DL,
     setOperationAction(ISD::USUBSAT, VT, Legal);
   }
 
+  for (auto VT : {MVT::i32, MVT::i16, MVT::i8}) {
+    // find_first; CTLZ and CTTZ add a min for an input of zero.
+    setOperationAction(ISD::CTLZ_ZERO_POISON, VT, Legal);
+    setOperationAction(ISD::CTTZ_ZERO_POISON, VT, Legal);
+    // TPC has no instructions for these: shifts and ors, and MUL with MULHU or
+    // MULHS (for llvm.umul.with.overflow).
+    setOperationAction(ISD::ROTL, VT, Expand);
+    setOperationAction(ISD::ROTR, VT, Expand);
+    setOperationAction(ISD::BSWAP, VT, Expand);
+    setOperationAction(ISD::UMUL_LOHI, VT, Expand);
+    setOperationAction(ISD::SMUL_LOHI, VT, Expand);
+  }
+
   setOperationAction(ISD::BlockAddress, MVT::i32, Custom);
 
   for (auto VT : { MVT::f32, MVT::v64f32 }) {

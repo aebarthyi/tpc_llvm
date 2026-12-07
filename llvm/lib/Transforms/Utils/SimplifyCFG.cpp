@@ -7879,6 +7879,11 @@ static bool simplifySwitchOfPowersOfTwo(SwitchInst *SI, IRBuilder<> &Builder,
       !DL.fitsInLegalInteger(CondTy->getIntegerBitWidth()))
     return false;
 
+  // TPC has no jump tables: a dense switch becomes the same compares and
+  // branches as the original one, after a ctpop, a branch and a cttz.
+  if (SI->getModule()->getTargetTriple().getArch() == Triple::tpc)
+    return false;
+
   // Ensure trailing zeroes count intrinsic emission is not too expensive.
   IntrinsicCostAttributes Attrs(Intrinsic::cttz, CondTy,
                                 {Condition, ConstantInt::getTrue(Context)});
