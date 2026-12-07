@@ -93,7 +93,7 @@ SDValue TPCSelectionDAGInfo::EmitTargetCodeForMemcpy(
   for (unsigned I = 0, SZ = Sz / UnitSz, Offs = 0; I != SZ; ++I, Offs += UnitSz) {
     SDValue Value = DAG.getLoad(VT, dl, Chain,
                                 DAG.getMemBasePlusOffset(Src, TypeSize::getFixed(Offs), dl, SDNodeFlags()),
-                                SrcPtrInfo, Alignment);
+                                SrcPtrInfo.getWithOffset(Offs), Alignment);
     SDValue NewChain = DAG.getStore(Value.getValue(1), dl, Value,
                                     DAG.getMemBasePlusOffset(Dst, TypeSize::getFixed(Offs), dl),
                                     DstPtrInfo.getWithOffset(Offs), Alignment);

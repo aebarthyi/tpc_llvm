@@ -170,6 +170,13 @@ namespace llvm {
     // LLVM 22).
     bool hasMultipleConditionRegisters(EVT VT) const override { return true; }
 
+    // The pieces of a short memcpy or memmove. By default they would be i64, a
+    // legal type that local memory has no load or store for.
+    EVT getOptimalMemOpType(LLVMContext &Context, const MemOp &Op,
+                            const AttributeList &FuncAttributes) const override {
+      return Op.isAligned(Align(4)) ? MVT::i32 : MVT::Other;
+    }
+
     void getTgtMemIntrinsic(SmallVectorImpl<IntrinsicInfo> &Infos,
                             const CallBase &I, MachineFunction &MF,
                             unsigned Intrinsic) const override;
