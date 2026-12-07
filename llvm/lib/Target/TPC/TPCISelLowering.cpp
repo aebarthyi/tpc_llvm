@@ -531,6 +531,12 @@ static SDValue helperExtractSubRegSDValue(unsigned subReg, const SDLoc &DL,
     setOperationAction(ISD::UMUL_LOHI, VT, Expand);
     setOperationAction(ISD::SMUL_LOHI, VT, Expand);
   }
+  // i64 is a legal type for global addresses only. Without this, an unsigned
+  // division by 7 (any divisor with a 33-bit magic number) uses the high half of
+  // a 64-bit multiply. MUL stays legal: lowerTRUNCATE looks for the one that the
+  // closed form of a triangular loop has.
+  for (auto Opc : {ISD::MULHU, ISD::MULHS, ISD::UMUL_LOHI, ISD::SMUL_LOHI})
+    setOperationAction(Opc, MVT::i64, Expand);
 
   setOperationAction(ISD::BlockAddress, MVT::i32, Custom);
 
