@@ -112,6 +112,11 @@ TPCTargetInfo::TPCTargetInfo(const llvm::Triple &Triple, const TargetOptions &TO
   HasFullBFloat16 = true;
   HasStrictFP = false;
 
+  // bool is 4 bytes, as in Habana's compiler: a store to scalar local memory
+  // writes 4 bytes, so the elements of an array of 1-byte bools would overwrite
+  // each other.
+  BoolWidth = 32;
+  BoolAlign = 32;
   IntWidth = 32;
   IntAlign = 32;
   // long is 8 bytes and 4-byte aligned, as in Habana's compiler. Its
