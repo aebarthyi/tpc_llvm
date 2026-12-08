@@ -57,7 +57,19 @@ FunctionPass* llvm::createTPCUnbranchPass() {
   return new TPCUnbranch();
 }
 
+// Not a matter of cost: a block this large is left alone.
 #define TOO_MANY_INSTR 256
+
+// A predicated block takes its cycles whether the condition holds or not, at
+// least one for each vector it computes; the branch takes a few, but ends the
+// overlap with the code around it. Blocks of up to 6 vector instructions in the
+// corpus lose by a branch, those of 18 and more gain, unless they always run:
+// the rotation that deepseek_v41_mla_stream_finish does for one tile in four
+// (33) made every tile take its time.
+static cl::opt<unsigned> MaxVectorArithmetic(
+    "tpc-unbranch-max-vector-arithmetic", cl::Hidden, cl::init(16),
+    cl::desc("Keep the branch around a block with more vector arithmetic than "
+             "this instead of predicating it"));
 
 enum KindPred { FalsePred = 0, TruePred = 1, NoPred = 2 };
 enum KindBB { ThenBB, ElseBB, EndBB };
@@ -319,6 +331,21 @@ static bool HasIncome(const IntrinsicInst *I) {
   return !(IsSt(inid) || IsMac(inid)) && !I->getType()->isVoidTy();
 }
 
+/// The instructions of BB that compute vectors in the VPU, one a cycle at best.
+/// Loads, stores, coordinates and scalars go to the other slots.
+static unsigned numVectorArithmetic(const BasicBlock &BB) {
+  unsigned N = 0;
+  for (const Instruction &I : BB) {
+    const auto *VT = dyn_cast<FixedVectorType>(I.getType());
+    if (!VT || VT->getNumElements() <= 5 || isa<PHINode>(I) || I.isCast() ||
+        isa<ShuffleVectorInst>(I) || isa<InsertElementInst>(I) ||
+        I.mayReadFromMemory())
+      continue;
+    ++N;
+  }
+  return N;
+}
+
 // check instructions are good to move BB
 static bool BBBad(BasicBlock *bb_accept, BasicBlock *rbb) {
   int instr_count = 0;
@@ -394,7 +421,8 @@ static bool BBBad(BasicBlock *bb_accept, BasicBlock *rbb) {
       }
     }
   }
-  return instr_count > TOO_MANY_INSTR;
+  return instr_count > TOO_MANY_INSTR ||
+         numVectorArithmetic(*rbb) > MaxVectorArithmetic;
 }
 
 static void NormalizeIntrinPredic(IntrinsicInst *intrins, bool invert,
