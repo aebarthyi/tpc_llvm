@@ -1,0 +1,85 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpclatresolver %s -o - | FileCheck %s
+
+# Scalar code can use the result of a hardware UDIV 12 cycles later. The latency
+# resolver looked only 7 cycles across the end of a block, so a use 8 to 11
+# cycles after the UDIV, in the next block, read the register's old value.
+
+# Eight instructions follow the UDIV before its use in the next block: three
+# NOPs are missing.
+# CHECK-LABEL: name: next_block
+# CHECK:       $s0 = UDIV
+# CHECK:       bb.1:
+# CHECK:       NOPv
+# CHECK-NEXT:  NOPv
+# CHECK-NEXT:  NOPv
+# CHECK-NEXT:  $s10 = ADDsip $s1, 1,
+# CHECK:       $s17 = ADDsip $s1, 8,
+# CHECK:       $s18 = ADDsip killed $s0, 0,
+
+# With the LOOP between them the UDIV is 12 cycles before its use. In the delay
+# slot of the LOOP it would be 11 cycles before it, so the slot gets a NOP.
+# CHECK-LABEL: name: loop_delay_slot
+# CHECK:       $s0 = UDIV
+# CHECK-NEXT:  LOOPisi
+# CHECK-NEXT:  NOPv
+# CHECK-NOT:   UDIV
+# CHECK:       bb.1:
+
+---
+name:            next_block
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $s0, $s1
+    $s0 = UDIV killed $s0, $s1, 3, 0, undef $s0, $sprf_true, 0
+
+  bb.1:
+    liveins: $s0, $s1
+    $s10 = ADDsip $s1, 1, 2, 0, undef $s10, $sprf_true, 0
+    $s11 = ADDsip $s1, 2, 2, 0, undef $s11, $sprf_true, 0
+    $s12 = ADDsip $s1, 3, 2, 0, undef $s12, $sprf_true, 0
+    $s13 = ADDsip $s1, 4, 2, 0, undef $s13, $sprf_true, 0
+    $s14 = ADDsip $s1, 5, 2, 0, undef $s14, $sprf_true, 0
+    $s15 = ADDsip $s1, 6, 2, 0, undef $s15, $sprf_true, 0
+    $s16 = ADDsip $s1, 7, 2, 0, undef $s16, $sprf_true, 0
+    $s17 = ADDsip $s1, 8, 2, 0, undef $s17, $sprf_true, 0
+    $s18 = ADDsip killed $s0, 0, 2, 0, undef $s18, $sprf_true, 0
+    HALTs
+...
+---
+name:            loop_delay_slot
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $s0, $s1, $s2
+    $s0 = UDIV killed $s0, $s1, 3, 0, undef $s0, $sprf_true, 0
+    LOOPisi 0, killed $s2, 1, 2, %bb.2, implicit-def $s32
+
+  bb.1:
+    successors: %bb.2, %bb.1
+    liveins: $s0, $s1
+    $s10 = ADDsip $s1, 1, 2, 0, undef $s10, $sprf_true, 0
+    $s11 = ADDsip $s1, 2, 2, 0, undef $s11, $sprf_true, 0
+    $s12 = ADDsip $s1, 3, 2, 0, undef $s12, $sprf_true, 0
+    $s13 = ADDsip $s1, 4, 2, 0, undef $s13, $sprf_true, 0
+    $s14 = ADDsip $s1, 5, 2, 0, undef $s14, $sprf_true, 0
+    $s15 = ADDsip $s1, 6, 2, 0, undef $s15, $sprf_true, 0
+    $s16 = ADDsip $s1, 7, 2, 0, undef $s16, $sprf_true, 0
+    $s17 = ADDsip $s1, 8, 2, 0, undef $s17, $sprf_true, 0
+    $s18 = ADDsip $s1, 9, 2, 0, undef $s18, $sprf_true, 0
+    $s19 = ADDsip $s1, 10, 2, 0, undef $s19, $sprf_true, 0
+    $s20 = ADDsip $s0, 0, 2, 0, undef $s20, $sprf_true, 0
+    $s21 = ADDsip $s1, 11, 2, 0, undef $s21, $sprf_true, 0
+    $s22 = ADDsip $s1, 12, 2, 0, undef $s22, $sprf_true, 0
+    LOOPEND %bb.2, %bb.1, implicit-def $s32
+
+  bb.2:
+    liveins: $s1
+    $s10 = ADDsip $s1, 1, 2, 0, undef $s10, $sprf_true, 0
+    $s11 = ADDsip $s1, 2, 2, 0, undef $s11, $sprf_true, 0
+    $s12 = ADDsip $s1, 3, 2, 0, undef $s12, $sprf_true, 0
+    $s13 = ADDsip $s1, 4, 2, 0, undef $s13, $sprf_true, 0
+    HALTs
+...

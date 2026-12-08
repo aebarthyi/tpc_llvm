@@ -10,6 +10,7 @@
 #include "MCTargetDesc/TPCMCTargetDesc.h"
 #include "TPCMachineScheduler.h"
 #include "TPCTargetMachine.h"
+#include "latencies.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
 #include "llvm/CodeGen/MachineScheduler.h"
@@ -24,6 +25,8 @@ using namespace llvm;
 
 #define DEBUG_TYPE "tpclatresolver"
 
+// The longest latency a block's last instructions can have to those of the
+// next blocks, except for UDIV (UDIV_LATENCY_TILL_COMMIT_CLOCKS).
 #define TPC_MAX_LATENCY 7
 
 static cl::opt<int> TPCNumDebugNops("tpc-debug-nops", cl::Hidden,
@@ -81,6 +84,9 @@ private:
 
   bool checking_loop_delay_slot;
   bool checking_jmp_delay_slot;
+
+  // How many cycles to look across the end of a block.
+  int MaxLatency = TPC_MAX_LATENCY;
 
   int  getRequiredDistance(const MachineInstr& DefMI, const MachineInstr& UseMI,
                            int curDistance, bool instrFollowingJump = false);
@@ -276,7 +282,9 @@ bool TPCLatencyResolver::runOnMachineFunction(MachineFunction &Fn) {
   TRI = Fn.getSubtarget().getRegisterInfo();
   MLI = &getAnalysis<MachineLoopInfoWrapperPass>().getLI();
   TRI = Fn.getSubtarget().getRegisterInfo();
-  
+  // Scalar code can use the result of a hardware UDIV only 12 cycles later.
+  MaxLatency = Subtarget->hasGen4Plus() ? UDIV_LATENCY_TILL_COMMIT_CLOCKS
+                                        : TPC_MAX_LATENCY;
 
   LLVM_DEBUG(dbgs() << "\n\n*** TPC Latency Resolver\n\n");
 
@@ -1305,7 +1313,7 @@ int TPCLatencyResolver::getRequiredBBDistance(MachineBasicBlock* PBB,
     if (checking_jmp_delay_slot && isJmpInstr(&UseMI)) {
       UseCycle--;
     }
-    if (UseCycle > TPC_MAX_LATENCY) {
+    if (UseCycle > MaxLatency) {
       // Reached max latency, no need to process more instructions.
       break;
     }
@@ -1346,7 +1354,7 @@ int TPCLatencyResolver::getRequiredBBDistance(MachineBasicBlock* PBB,
         }
       }
 
-      if ((UseCycle + DefCycle) > TPC_MAX_LATENCY) {
+      if ((UseCycle + DefCycle) > MaxLatency) {
         // Reached max latency, no need to process more instructions.
         break;
       }
@@ -1446,7 +1454,7 @@ int TPCLatencyResolver::getBBCycles(MachineBasicBlock* MBB, MachineBasicBlock* S
         break;
       }
     }
-    if (Cycle > TPC_MAX_LATENCY) {
+    if (Cycle > MaxLatency) {
       // Reached max latency, no need to process more instructions.
       break;
     }
@@ -1531,7 +1539,7 @@ bool TPCLatencyResolver::resolveCrossBlockLatency(MachineBasicBlock& MBB,
     }
     if (deep) {
       NumCycles = distance + getBBCycles(Pred, &MBB);
-      if (NumCycles < TPC_MAX_LATENCY) {
+      if (NumCycles < MaxLatency) {
         //DEBUG(dbgs() << " - small BB#" << Pred->getNumber() << "("<< NumCycles << ")\n");
         bool alreadyProcessed = false;
         for (auto BB : ProcessedBB) {
