@@ -847,11 +847,23 @@ void TPCPipelinerLoopInfo::createRemainingIterationsGreaterCondition(
       Comp->getParent());
   Register C;
   int64_t Offset = int64_t(TC) * LC.Step;
+  LoopCounter::Relation Rel = LC.Rel;
+  MachineOperand Bound = LC.Bound;
   if (LastStage0Insts.empty()) {
     // The first iteration tests Init, or Init + Step after the update.
     C = LC.Init;
     Offset += LC.CompOnUpdate ? LC.Step : 0;
-    if (Offset != 0) {
+    const std::optional<int64_t> Start = movedImm(C, MRI);
+    if (Start && Bound.isReg() && isInt<32>(*Start + Offset)) {
+      // From a constant, the test is of the bound alone, the other way round.
+      C = Bound.getReg();
+      Bound = MachineOperand::CreateImm(*Start + Offset);
+      Rel = Rel == LoopCounter::LT   ? LoopCounter::GT
+            : Rel == LoopCounter::LE ? LoopCounter::GE
+            : Rel == LoopCounter::GT ? LoopCounter::LT
+                                     : LoopCounter::LE;
+      Offset = 0;
+    } else if (Offset != 0) {
       C = buildAddImm(MBB, MBB.end(), C, Offset, MRI, TII);
       Offset = 0;
     }
@@ -859,7 +871,6 @@ void TPCPipelinerLoopInfo::createRemainingIterationsGreaterCondition(
     C = LastStage0Insts[Comp]->getOperand(LC.CounterIdx).getReg();
   }
 
-  MachineOperand Bound = LC.Bound;
   if (Offset != 0) {
     if (Bound.isImm()) {
       Bound = MachineOperand::CreateImm(Bound.getImm() - Offset);
@@ -874,7 +885,7 @@ void TPCPipelinerLoopInfo::createRemainingIterationsGreaterCondition(
   const Register P = MRI.createVirtualRegister(&TPC::SPRFRegClass);
   MachineInstrBuilder MIB =
       BuildMI(MBB, MBB.end(), Comp->getDebugLoc(),
-              TII.get(compareOpcode(LC.Rel, Bound.isImm())), P)
+              TII.get(compareOpcode(Rel, Bound.isImm())), P)
           .addReg(C);
   if (Bound.isImm())
     MIB.addImm(Bound.getImm());
