@@ -147,7 +147,8 @@ namespace {
 /// After the pipeliner: the MVE expander keeps the original loop for the
 /// iterations the pipelined loop leaves, with a new exit block placed before
 /// it. A hardware loop must fall through to its exit, so the exit block, which
-/// only jumps on, is moved after the loop.
+/// only jumps on, is moved after the loop. Then the checks on the way to the
+/// original loop are reduced (mergeEntryChecks, hoistCheck).
 class TPCModuloScheduleFinish : public MachineFunctionPass {
 public:
   static char ID;
@@ -163,7 +164,6 @@ public:
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<MachineLoopInfoWrapperPass>();
-    AU.setPreservesCFG();
     MachineFunctionPass::getAnalysisUsage(AU);
   }
 };
@@ -180,6 +180,370 @@ INITIALIZE_PASS_END(TPCModuloScheduleFinish, "tpc-msched-finish",
 
 FunctionPass *llvm::createTPCModuloScheduleFinish() {
   return new TPCModuloScheduleFinish();
+}
+
+static cl::opt<bool> MergeEntryChecks(
+    "tpc-msched-merge-checks", cl::Hidden, cl::init(true),
+    cl::desc("Leave the check for no iterations to the hardware loop that runs "
+             "what a pipelined loop leaves, and compute the check for the "
+             "pipelined loop outside the loops it does not change in"));
+
+namespace {
+
+/// A comparison of two 32-bit signed integers, registers or immediates,
+/// written as Lo < Hi or, when neither is an immediate, Lo <= Hi.
+struct LessThan {
+  MachineOperand Lo = MachineOperand::CreateImm(0);
+  MachineOperand Hi = MachineOperand::CreateImm(0);
+  bool OrEqual = false;
+};
+
+} // namespace
+
+/// The immediate that Reg holds, when a MOV without a predicate sets it.
+static std::optional<int64_t> movedImm(Register Reg,
+                                       const MachineRegisterInfo &MRI);
+
+/// Whether Cmp compares two 32-bit integers, always.
+static bool isPlainCompare(const MachineInstr &Cmp) {
+  // Operands: def, src1, src2, type, switches, income, predicate, polarity.
+  return Cmp.getNumExplicitOperands() == 8 && Cmp.getOperand(3).isImm() &&
+         Cmp.getOperand(3).getImm() == TPCII::OpType::INT32 &&
+         Cmp.getOperand(4).isImm() && Cmp.getOperand(4).getImm() == 0 &&
+         Cmp.getOperand(6).isReg() &&
+         Cmp.getOperand(6).getReg() == TPC::SPRF_TRUE &&
+         Cmp.getOperand(7).getImm() == 0;
+}
+
+/// Operand I of a compare, as an immediate when its register holds one.
+static MachineOperand comparedValue(const MachineInstr &Cmp, unsigned I,
+                                    const MachineRegisterInfo &MRI) {
+  const MachineOperand &MO = Cmp.getOperand(I);
+  if (MO.isImm())
+    return MachineOperand::CreateImm(MO.getImm());
+  if (std::optional<int64_t> Imm = movedImm(MO.getReg(), MRI))
+    return MachineOperand::CreateImm(*Imm);
+  return MachineOperand::CreateReg(MO.getReg(), false);
+}
+
+/// What a compare says when its result is Value.
+static std::optional<LessThan> describeCompare(const MachineInstr &Cmp,
+                                               bool Value,
+                                               const MachineRegisterInfo &MRI) {
+  enum { LT, LE, GT, GE } Rel;
+  switch (Cmp.getOpcode()) {
+  case TPC::CMP_LESSssp: case TPC::CMP_LESSsip: Rel = LT; break;
+  case TPC::CMP_LEQssp:  case TPC::CMP_LEQsip:  Rel = LE; break;
+  case TPC::CMP_GRTssp:  case TPC::CMP_GRTsip:  Rel = GT; break;
+  case TPC::CMP_GEQssp:  case TPC::CMP_GEQsip:  Rel = GE; break;
+  default: return std::nullopt;
+  }
+  if (!isPlainCompare(Cmp))
+    return std::nullopt;
+  if (!Value)
+    Rel = Rel == LT ? GE : Rel == LE ? GT : Rel == GT ? LE : LT;
+  LessThan L;
+  L.Lo = comparedValue(Cmp, Rel == LT || Rel == LE ? 1 : 2, MRI);
+  L.Hi = comparedValue(Cmp, Rel == LT || Rel == LE ? 2 : 1, MRI);
+  L.OrEqual = Rel == LE || Rel == GE;
+  // a <= 5 is a < 6, and 1 <= b is 0 < b.
+  if (L.OrEqual && L.Hi.isImm() && L.Hi.getImm() < INT32_MAX) {
+    L.Hi.setImm(L.Hi.getImm() + 1);
+    L.OrEqual = false;
+  } else if (L.OrEqual && L.Lo.isImm() && L.Lo.getImm() > INT32_MIN) {
+    L.Lo.setImm(L.Lo.getImm() - 1);
+    L.OrEqual = false;
+  }
+  return L;
+}
+
+static bool isSame(const MachineOperand &A, const MachineOperand &B) {
+  return A.isReg() ? B.isReg() && A.getReg() == B.getReg()
+                   : B.isImm() && A.getImm() == B.getImm();
+}
+
+static MachineOperand *incoming(MachineInstr &Phi, const MachineBasicBlock *From) {
+  for (unsigned I = 1; I + 1 < Phi.getNumOperands(); I += 2)
+    if (Phi.getOperand(I + 1).getMBB() == From)
+      return &Phi.getOperand(I);
+  return nullptr;
+}
+
+static void removeIncoming(MachineInstr &Phi, const MachineBasicBlock *From) {
+  for (unsigned I = Phi.getNumOperands() - 2; I >= 1 && I < Phi.getNumOperands();
+       I -= 2)
+    if (Phi.getOperand(I + 1).getMBB() == From) {
+      Phi.removeOperand(I + 1);
+      Phi.removeOperand(I);
+    }
+}
+
+/// The branch of MBB, "if Cond goto To, else goto Other": the compare that
+/// sets Cond, and its result that leads to To.
+static MachineInstr *branchCompare(MachineBasicBlock &MBB,
+                                   const MachineBasicBlock *To,
+                                   const MachineBasicBlock *Other,
+                                   bool &Value, const TargetInstrInfo &TII,
+                                   const MachineRegisterInfo &MRI) {
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 2> Cond;
+  if (TII.analyzeBranch(MBB, TBB, FBB, Cond) || !TBB || Cond.size() != 2 ||
+      !Cond[0].isReg() || !Cond[0].getReg().isVirtual() || !Cond[1].isImm())
+    return nullptr;
+  if (!FBB)
+    FBB = MBB.getFallThrough();
+  if (!((TBB == To && FBB == Other) || (TBB == Other && FBB == To)))
+    return nullptr;
+  Value = (TBB == To) == (Cond[1].getImm() == 0);
+  return MRI.getVRegDef(Cond[0].getReg());
+}
+
+/// Whether G, when its result is EnterIf, says what Left says of the next
+/// iteration's counter (its first operand) for the first one's, Init.
+static bool isGuardOf(const MachineInstr &G, bool EnterIf,
+                      const MachineInstr &Left, Register Init,
+                      const MachineRegisterInfo &MRI) {
+  LessThan First = *describeCompare(Left, true, MRI);
+  for (MachineOperand *MO : {&First.Lo, &First.Hi})
+    if (MO->isReg() && MO->getReg() == Left.getOperand(1).getReg()) {
+      std::optional<int64_t> Imm = movedImm(Init, MRI);
+      *MO = Imm ? MachineOperand::CreateImm(*Imm)
+                : MachineOperand::CreateReg(Init, false);
+    }
+  if (std::optional<LessThan> Enter = describeCompare(G, EnterIf, MRI))
+    return isSame(First.Lo, Enter->Lo) && isSame(First.Hi, Enter->Hi) &&
+           First.OrEqual == Enter->OrEqual;
+  // A loop that counts by one until it meets the bound may be guarded by the
+  // two being different. It starts on the side it counts from, as the LOOP
+  // instruction made of it takes for granted, too.
+  bool Different = EnterIf;
+  switch (G.getOpcode()) {
+  case TPC::CMP_EQssp: case TPC::CMP_EQsip: Different = !EnterIf; break;
+  case TPC::CMP_NEQssp: case TPC::CMP_NEQsip: break;
+  default: return false;
+  }
+  if (!Different || First.OrEqual || !isPlainCompare(G))
+    return false;
+  const MachineOperand A = comparedValue(G, 1, MRI), B = comparedValue(G, 2, MRI);
+  return (isSame(First.Lo, A) && isSame(First.Hi, B)) ||
+         (isSame(First.Lo, B) && isSame(First.Hi, A));
+}
+
+/// The original loop Rest runs the iterations the pipelined loop leaves, or all
+/// of them when they are few, and is reached through these checks:
+///
+///   Guard:   if no iterations goto Exit       (the loop's own, if it has one)
+///   Check:   if enough iterations goto Prolog, pipelined loop, Epilog
+///            else goto Pre
+///   Epilog:  if iterations are left goto Pre, else goto NewExit
+///   Pre:     goto Rest
+///   Rest:    the loop; goto NewExit
+///   NewExit: goto Exit
+///
+/// A hardware loop tests its counter before the first iteration, so one check
+/// in Pre does for the guard and the epilogue's, and TPCHardwareLoops then
+/// leaves it to the LOOP instruction. An inner loop that runs a few iterations
+/// otherwise spends more on the jumps than on them.
+static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII,
+                             MachineRegisterInfo &MRI) {
+  if (Rest.pred_size() != 2 || Rest.succ_size() != 2)
+    return false;
+  MachineBasicBlock *Pre = nullptr, *NewExit = nullptr;
+  for (MachineBasicBlock *P : Rest.predecessors())
+    if (P != &Rest)
+      Pre = P;
+  for (MachineBasicBlock *S : Rest.successors())
+    if (S != &Rest)
+      NewExit = S;
+  if (!Pre || !NewExit || Pre->succ_size() != 1 || Pre->pred_size() != 2 ||
+      !Pre->isLayoutSuccessor(&Rest) || NewExit->pred_size() != 2 ||
+      NewExit->succ_size() != 1)
+    return false;
+  MachineBasicBlock *Check = nullptr, *Epilog = nullptr;
+  for (MachineBasicBlock *P : Pre->predecessors())
+    (P->isSuccessor(NewExit) ? Epilog : Check) = P;
+  if (!Check || !Epilog || Epilog->succ_size() != 2)
+    return false;
+  auto onlyMerges = [](MachineBasicBlock &MBB) {
+    return all_of(make_range(MBB.getFirstNonPHI(), MBB.end()),
+                  [](const MachineInstr &MI) {
+                    return MI.isUnconditionalBranch() || MI.isDebugInstr();
+                  });
+  };
+  if (!onlyMerges(*Pre))
+    return false;
+
+  // The epilogue's check: the counter of the next iteration and the bound.
+  bool LeftIf = false;
+  MachineInstr *Left = branchCompare(*Epilog, Pre, NewExit, LeftIf, TII, MRI);
+  // (Its result is also its undefined income.)
+  if (!Left || Left->getParent() != Epilog || !LeftIf ||
+      !describeCompare(*Left, true, MRI) ||
+      any_of(MRI.use_nodbg_instructions(Left->getOperand(0).getReg()),
+             [&](const MachineInstr &MI) {
+               return &MI != Left && !(MI.getParent() == Epilog && MI.isBranch());
+             }))
+    return false;
+  MachineInstr *Counter = nullptr;
+  for (MachineInstr &Phi : Pre->phis())
+    if (incoming(Phi, Epilog)->getReg() == Left->getOperand(1).getReg())
+      Counter = &Phi;
+  if (!Counter)
+    return false;
+
+  // The loop's own guard, when it tests the same: the relation of the first
+  // iteration's counter and the bound. What is between it and the check then
+  // runs without iterations, too, so it may only compute. The same goes for
+  // NewExit, which is the loop's own exit block when no other way leads there:
+  // what it does, it does after a loop that ran.
+  MachineBasicBlock *Exit = *NewExit->succ_begin(), *Guard = nullptr;
+  MachineBasicBlock *Entry = Check;
+  auto onlyComputes = [](const MachineBasicBlock &MBB) {
+    unsigned N = 0;
+    for (const MachineInstr &MI : MBB) {
+      if (MI.isTerminator() || MI.isDebugInstr())
+        continue;
+      if (MI.isPHI() || MI.mayLoadOrStore() || MI.hasUnmodeledSideEffects() ||
+          MI.isCall() || ++N > 8)
+        return false;
+    }
+    return true;
+  };
+  while (onlyMerges(*NewExit) && Entry->pred_size() == 1 &&
+         onlyComputes(*Entry)) {
+    MachineBasicBlock *P = *Entry->pred_begin();
+    if (P->succ_size() == 1) {
+      Entry = P;
+      continue;
+    }
+    bool EnterIf = false;
+    MachineInstr *G = P->succ_size() == 2 && P->isSuccessor(Exit)
+                          ? branchCompare(*P, Entry, Exit, EnterIf, TII, MRI)
+                          : nullptr;
+    if (G && isGuardOf(*G, EnterIf, *Left,
+                                         incoming(*Counter, Check)->getReg(),
+                                         MRI))
+      Guard = P;
+    break;
+  }
+  LLVM_DEBUG(dbgs() << "Checks before " << printMBBReference(Rest) << ": "
+                    << (Guard ? "guard and " : "") << "epilogue merged\n");
+
+  // A value that leaves the loops: FromCheck when neither ran, FromEpilog when
+  // only the pipelined one did, else FromRest.
+  const DebugLoc DL;
+  auto merge = [&](Register FromCheck, Register FromEpilog, Register FromRest,
+                   const TargetRegisterClass *RC) {
+    if (!FromCheck) {
+      // The guard keeps Check from leaving without iterations.
+      FromCheck = MRI.createVirtualRegister(RC);
+      BuildMI(*Check, Check->getFirstTerminator(), DL,
+              TII.get(TargetOpcode::IMPLICIT_DEF), FromCheck);
+    }
+    const Register M = MRI.createVirtualRegister(RC);
+    BuildMI(*Pre, Pre->getFirstNonPHI(), DL, TII.get(TargetOpcode::PHI), M)
+        .addReg(FromCheck).addMBB(Check).addReg(FromEpilog).addMBB(Epilog);
+    const Register R = MRI.createVirtualRegister(RC);
+    BuildMI(*NewExit, NewExit->begin(), DL, TII.get(TargetOpcode::PHI), R)
+        .addReg(FromRest).addMBB(&Rest).addReg(M).addMBB(Pre);
+    return R;
+  };
+  SmallVector<MachineInstr *, 8> OldPhis;
+  for (MachineInstr &Phi : NewExit->phis())
+    OldPhis.push_back(&Phi);
+  auto inNewExit = [&](Register Reg, const MachineBasicBlock *From) {
+    const MachineInstr *Def = MRI.getVRegDef(Reg);
+    return Def && Def->isPHI() && Def->getParent() == NewExit
+               ? incoming(const_cast<MachineInstr &>(*Def), From)->getReg()
+               : Reg;
+  };
+  if (Guard) {
+    for (MachineInstr &Phi : Exit->phis()) {
+      MachineOperand *FromLoop = incoming(Phi, NewExit);
+      const Register V = FromLoop->getReg();
+      const Register R = merge(incoming(Phi, Guard)->getReg(),
+                               inNewExit(V, Epilog), inNewExit(V, &Rest),
+                               MRI.getRegClass(Phi.getOperand(0).getReg()));
+      FromLoop->setReg(R);
+      removeIncoming(Phi, Guard);
+    }
+    TII.removeBranch(*Guard);
+    TII.insertUnconditionalBranch(*Guard, Entry, DL);
+    Guard->removeSuccessor(Exit);
+  }
+  for (MachineInstr *Phi : OldPhis) {
+    const Register Def = Phi->getOperand(0).getReg();
+    if (!MRI.use_nodbg_empty(Def))
+      MRI.replaceRegWith(Def, merge(Register(), incoming(*Phi, Epilog)->getReg(),
+                                    incoming(*Phi, &Rest)->getReg(),
+                                    MRI.getRegClass(Def)));
+    Phi->eraseFromParent();
+  }
+
+  // The one check, on the merged counter; its result false leaves.
+  TII.removeBranch(*Pre);
+  const Register P = MRI.createVirtualRegister(&TPC::SPRFRegClass);
+  MachineInstrBuilder MIB =
+      BuildMI(*Pre, Pre->end(), DL, TII.get(Left->getOpcode()), P)
+          .addReg(Counter->getOperand(0).getReg());
+  if (Left->getOperand(2).isImm())
+    MIB.addImm(Left->getOperand(2).getImm());
+  else
+    MIB.addReg(Left->getOperand(2).getReg());
+  MIB.addImm(TPCII::OpType::INT32).addImm(0).addReg(P, RegState::Undef)
+      .addReg(TPC::SPRF_TRUE).addImm(0);
+  BuildMI(*Pre, Pre->end(), DL, TII.get(TPC::JMPR))
+      .addMBB(NewExit).addReg(P).addImm(1);
+  Pre->addSuccessor(NewExit);
+
+  TII.removeBranch(*Epilog);
+  TII.insertUnconditionalBranch(*Epilog, Pre, DL);
+  Epilog->removeSuccessor(NewExit);
+  Left->eraseFromParent();
+  return true;
+}
+
+/// Compute the check for the pipelined loop outside the loops around it whose
+/// iterations do not change it: inside, the jump waits for it every time.
+static bool hoistCheck(MachineBasicBlock &Check, MachineLoopInfo &MLI,
+                       MachineRegisterInfo &MRI, const TargetInstrInfo &TII) {
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 2> Cond;
+  if (TII.analyzeBranch(Check, TBB, FBB, Cond) || Cond.size() != 2 ||
+      !Cond[0].isReg() || !Cond[0].getReg().isVirtual())
+    return false;
+  // The compare and what only it uses, operands first.
+  SmallVector<MachineInstr *, 4> Chain;
+  std::function<void(Register)> Collect = [&](Register Reg) {
+    MachineInstr *Def = Reg.isVirtual() ? MRI.getVRegDef(Reg) : nullptr;
+    if (!Def || Def->getParent() != &Check || Def->isPHI() ||
+        is_contained(Chain, Def))
+      return;
+    for (const MachineOperand &MO : Def->uses())
+      if (MO.isReg() && !MO.isUndef())
+        Collect(MO.getReg());
+    Chain.push_back(Def);
+  };
+  Collect(Cond[0].getReg());
+  bool Changed = false;
+  for (MachineLoop *L = MLI.getLoopFor(&Check); L; L = L->getParentLoop()) {
+    MachineBasicBlock *PH = L->getLoopPreheader();
+    const bool Invariant = all_of(Chain, [&](const MachineInstr *MI) {
+      return !MI->mayLoadOrStore() && !MI->hasUnmodeledSideEffects() &&
+             all_of(MI->uses(), [&](const MachineOperand &MO) {
+               if (!MO.isReg() || MO.isUndef() || !MO.getReg().isVirtual())
+                 return true;
+               const MachineInstr *Def = MRI.getVRegDef(MO.getReg());
+               return is_contained(Chain, Def) || !L->contains(Def->getParent());
+             });
+    });
+    if (!PH || Chain.empty() || !Invariant)
+      break;
+    for (MachineInstr *MI : Chain)
+      PH->splice(PH->getFirstTerminator(), MI->getParent(), MI->getIterator());
+    Changed = true;
+  }
+  return Changed;
 }
 
 bool TPCModuloScheduleFinish::runOnMachineFunction(MachineFunction &MF) {
@@ -223,6 +587,29 @@ bool TPCModuloScheduleFinish::runOnMachineFunction(MachineFunction &MF) {
     Exit->moveAfter(Body);
     Changed = true;
   }
+  if (!MergeEntryChecks)
+    return Changed;
+
+  MachineRegisterInfo &MRI = MF.getRegInfo();
+  const auto *FI = MF.getInfo<TPCMachineFunctionInfo>();
+  SmallVector<MachineBasicBlock *, 4> Checks;
+  for (MachineBasicBlock &MBB : MF) {
+    if (!FI->isPipelineRemainder(&MBB) || !MBB.isSuccessor(&MBB))
+      continue;
+    if (mergeEntryChecks(MBB, *TII, MRI))
+      Changed = true;
+    for (MachineBasicBlock *Pre : MBB.predecessors())
+      if (Pre != &MBB)
+        for (MachineBasicBlock *P : Pre->predecessors())
+          if (P->succ_size() == 2)
+            Checks.push_back(P);
+  }
+  if (Checks.empty())
+    return Changed;
+  MachineDominatorTree MDT(MF);
+  MachineLoopInfo NewMLI(MDT);
+  for (MachineBasicBlock *Check : Checks)
+    Changed |= hoistCheck(*Check, NewMLI, MRI, *TII);
   return Changed;
 }
 
@@ -513,7 +900,6 @@ static bool isPlainScalarOp(const MachineInstr &MI) {
          MI.getOperand(7).isImm() && MI.getOperand(7).getImm() == 0;
 }
 
-/// The immediate a MOV without a predicate sets Reg to.
 static std::optional<int64_t> movedImm(Register Reg,
                                        const MachineRegisterInfo &MRI) {
   const MachineInstr *Def = Reg.isVirtual() ? MRI.getVRegDef(Reg) : nullptr;
