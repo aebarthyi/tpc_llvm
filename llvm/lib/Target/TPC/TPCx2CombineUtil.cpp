@@ -33,7 +33,7 @@ SmallVector<MachineInstr *> TPCx2CombineUtil::X2MIsForReorder;
 
 const unsigned TPCx2CombineUtil::X2BlockSizeThreshold = 800;
 const unsigned TPCx2CombineUtil::X2PHIThreshold = 100;
-const unsigned TPCx2CombineUtil::X2RegPressureThreshold = 32;
+const unsigned TPCx2CombineUtil::X2RegPressureThreshold = 40; // the VRFs
 unsigned TPCx2CombineUtil::X2RegPressure = 0;
 unsigned TPCx2CombineUtil::X2RegPressureDelta = 0;
 unsigned TPCx2CombineUtil::X2DRFMaxPressure = 0;
@@ -68,18 +68,42 @@ void TPCx2CombineUtil::resetMBBRegPressure(
   RPTracker.closeRegion();
 
   LLVM_DEBUG(RPTracker.getPressure().dump(&TRI));
-  std::vector<unsigned int> MaxRegPressureVector =
+  const std::vector<unsigned> &MaxPressure =
       RPTracker.getPressure().MaxSetPressure;
-  unsigned int VRF_REG_ID = 26;
-  unsigned int DRF_REG_ID = 25;
-  for (size_t i = 0; i < MaxRegPressureVector.size(); ++i) {
-    if (!MaxRegPressureVector[i])
-      continue;
-    if (VRF_REG_ID == i)
-      X2VRFMaxPressure = MaxRegPressureVector[i];
-    else if (DRF_REG_ID == i)
-      X2DRFMaxPressure = MaxRegPressureVector[i];
+  X2VRFMaxPressure = MaxPressure[TPC::RegisterPressureSets::VRF];
+  X2DRFMaxPressure = MaxPressure[TPC::RegisterPressureSets::DRF];
+}
+
+/// The number of MACs in its block that the accumulator of \p MI comes from.
+static unsigned accumulatorDepth(const MachineInstr &MI) {
+  const MachineRegisterInfo &MRI = MI.getMF()->getRegInfo();
+  unsigned Depth = 0, SubReg = 0;
+  Register Reg = MI.getOperand(getIncome(MI)).getReg();
+  while (Reg.isVirtual()) {
+    const MachineInstr *Def = MRI.getUniqueVRegDef(Reg);
+    if (!Def || Def->getParent() != MI.getParent())
+      break;
+    if (Def->getOpcode() == TPC::MACf32vvp ||
+        Def->getOpcode() == TPC::MACx2f32vvvp) {
+      ++Depth;
+      Reg = Def->getOperand(getIncome(*Def)).getReg();
+    } else if (Def->isCopy()) {
+      // Of a half of an earlier pair.
+      if (unsigned Half = Def->getOperand(1).getSubReg())
+        SubReg = Half;
+      Reg = Def->getOperand(1).getReg();
+    } else if (Def->isRegSequence() && SubReg) {
+      unsigned Op = 1;
+      while (Op + 3 < Def->getNumOperands() &&
+             Def->getOperand(Op + 1).getImm() != SubReg)
+        Op += 2;
+      Reg = Def->getOperand(Op).getReg();
+      SubReg = Def->getOperand(Op).getSubReg();
+    } else {
+      break;
+    }
   }
+  return Depth;
 }
 
 bool TPCx2CombineUtil::isX2Candidate(MachineInstr &I) const {
@@ -287,6 +311,13 @@ bool TPCx2CombineUtil::canPair(MachineInstr &I1, MachineInstr &I2,
       (Polarity1 != Polarity2) || (Polarity1 != false))
     return false;
 
+  // Two sums go through a loop body side by side. A step of one paired with a
+  // later step of the other makes each pair wait for the one before it, and the
+  // sums change halves, which takes copies: the hot loop of deepseek_v41's
+  // mhc_control_tiles took 1.3 times as long as with single MACs.
+  if (accumulatorDepth(I1) != accumulatorDepth(I2))
+    return false;
+
   // if I2 is dependent on I1, they cannot be combined
   return !hasDependence(&I1, &I2, HasUser);
 }
@@ -311,7 +342,8 @@ bool TPCx2CombineUtil::hasPackedRegs(MachineRegisterInfo &MRI, MachineInstr &I1,
 
 bool TPCx2CombineUtil::hasSafeRegPressure() const {
   // TODO : revise register pressure heuristic
-  unsigned RegPressure = (2 * X2DRFMaxPressure + X2VRFMaxPressure) +
+  // Both sets count the same registers, a DRF as two.
+  unsigned RegPressure = std::max(X2DRFMaxPressure, X2VRFMaxPressure) +
                          X2RegPressure + X2RegPressureDelta;
   return (RegPressure <= X2RegPressureThreshold);
 }
