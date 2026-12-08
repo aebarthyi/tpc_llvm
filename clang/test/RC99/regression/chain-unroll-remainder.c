@@ -40,5 +40,6 @@ void main(tensor a, tensor out) {
 
 // OFF:           loop {{.*}}, 0, -4, >,
 // OFF:           loop {{.*}}, 0, -1, >,
-// OFF:           loop {{.*}}, 0, -64, >,
+// OFF:           loop {{.*}}, 256, <,
+// OFF:           loop {{.*}}, 64, <,
 // OFF:           halt

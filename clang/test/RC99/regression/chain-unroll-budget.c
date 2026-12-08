@@ -27,11 +27,11 @@ void main(tensor in, tensor out, int n) {
 }
 
 // BUDGET:     loop 0, %S{{[0-9]+}}, 4, <,
-// BUDGET:     loop %S{{[0-9]+}}, 0, -1, >,
+// BUDGET:     loop %S{{[0-9]+}}, %S{{[0-9]+}}, 1, <,
 // BUDGET:     loop 0, %S{{[0-9]+}}, 4, <,
-// BUDGET:     loop %S{{[0-9]+}}, 0, -1, >,
+// BUDGET:     loop %S{{[0-9]+}}, %S{{[0-9]+}}, 1, <,
 // BUDGET-NOT: , 4, <,
 // BUDGET:     loop 0, %S{{[0-9]+}}, 1, <,
 
 // ALL-NOT:    loop 0, %S{{[0-9]+}}, 1, <,
-// ALL-COUNT-7: loop %S{{[0-9]+}}, 0, -1, >,
+// ALL-COUNT-7: loop %S{{[0-9]+}}, %S{{[0-9]+}}, 1, <,

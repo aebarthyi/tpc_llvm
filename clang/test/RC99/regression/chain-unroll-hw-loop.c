@@ -1,4 +1,4 @@
-// RUN: %tpc_clang -march=gaudi2 -O2 -S %s -o - | FileCheck %s
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -mllvm -unroll-runtime-shared-counter=false %s -o - | FileCheck %s
 
 // The IR unroller unrolls this loop, which carries the best score and its
 // index, 4 times at run time. Its counter only counts (niter + 4 ==

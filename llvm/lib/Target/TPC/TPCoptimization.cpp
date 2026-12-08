@@ -171,6 +171,10 @@ bool TpcLoopOptImpl::run(Loop *lp, ScalarEvolution *SE) {
   // Check pragma unroll.
   if (unrollPragmaValue(lp))
     return false;
+  // A loop unrolled at run time has a loop for the rest after it, and a way
+  // there that does not enter it; reorder() knows neither.
+  if (GetUnrollMetadataForLoop(lp, "llvm.loop.tpc.unrolled"))
+    return false;
   // The loop is the inner loop with one control flow.
   if (lp->getNumBlocks() > 1)
     return false;

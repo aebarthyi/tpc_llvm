@@ -41,6 +41,7 @@
 #include "TPCMachineLoopLinearIV.h"
 #include "TPCSubtarget.h"
 #include "TPCTargetMachine.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
@@ -613,6 +614,11 @@ bool TPCModuloScheduleFinish::runOnMachineFunction(MachineFunction &MF) {
   return Changed;
 }
 
+static cl::opt<bool> PipelineUnrolledMVE(
+    "tpc-msched-unrolled-mve", cl::Hidden, cl::init(false),
+    cl::desc("Expand the schedule of a loop unrolled at run time with copies "
+             "of the kernel and another loop for the iterations left"));
+
 namespace {
 
 /// How the loop counts: the compare tests Counter REL Bound, where Counter is
@@ -666,6 +672,15 @@ public:
 
   ~TPCPipelinerLoopInfo() override { restoreSlots(); }
 
+  /// Whether the runtime unroller made the loop, and a loop for the rest.
+  bool isUnrolled() const {
+    const BasicBlock *BB = Comp->getParent()->getBasicBlock();
+    const Instruction *T = BB ? BB->getTerminator() : nullptr;
+    const MDNode *LoopID = T ? T->getMetadata(LLVMContext::MD_loop) : nullptr;
+    return LoopID && findOptionMDForLoopID(const_cast<MDNode *>(LoopID),
+                                           "llvm.loop.tpc.unrolled");
+  }
+
   void restoreSlots() {
     for (auto [MI, Opc] : Reslotted)
       MI->setDesc(TII.get(Opc));
@@ -698,7 +713,9 @@ public:
   void adjustTripCount(int TripCountAdjust) override {}
   void setPreheader(MachineBasicBlock *NewPreheader) override {}
 
-  bool isMVEExpanderSupported() override { return Counter.has_value(); }
+  bool isMVEExpanderSupported() override {
+    return Counter.has_value() && (PipelineUnrolledMVE || !isUnrolled());
+  }
   bool preferMVEExpander() override { return true; }
 
   bool mayHaveLoopCarriedMemoryDependences() const override {

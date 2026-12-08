@@ -1,16 +1,17 @@
-// RUN: %tpc_clang -march=gaudi2 -O2 -S -Rpass=pipeliner %s -o %t.s 2>&1 | FileCheck --check-prefix=REMARK %s
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -Rpass=pipeliner -mllvm -unroll-runtime-shared-counter=false %s -o %t.s 2>&1 | FileCheck --check-prefix=REMARK %s
 // RUN: FileCheck %s < %t.s
 // RUN: grep -B2 -E '^\s+loop ' %t.s | not grep -E '^\s+jmpr'
-// RUN: %tpc_clang -march=gaudi2 -O2 -S -Rpass=pipeliner -mllvm -tpc-modulo-schedule=false %s -o /dev/null 2>&1 | FileCheck --check-prefix=OFF --allow-empty %s
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -Rpass=pipeliner -mllvm -unroll-runtime-shared-counter=false -mllvm -tpc-modulo-schedule=false %s -o /dev/null 2>&1 | FileCheck --check-prefix=OFF --allow-empty %s
 
 // The MachinePipeliner modulo-schedules the row loop (TPCModuloScheduling.cpp),
 // which carries the previous row and so is not the machine unroller's. The
-// IR unroller has made it 4 rows an
-// iteration with a remainder loop that counts down. The MVE expander unrolls
-// the pipelined kernel and keeps the loop as it was for the rows the kernel
-// leaves; both become hardware loops, and the kept loop is not unrolled
-// again. Its exit block came before it and its preheader jumped to it: the
-// LOOP that TPCHardwareLoops put after that jump never ran.
+// IR unroller has made it 4 rows an iteration with a remainder loop that counts
+// down, as it does where the two loops cannot share a counter (if they can, the
+// plain expander is used). The MVE expander unrolls the pipelined kernel and
+// keeps the loop as it was for the rows the kernel leaves; both become hardware
+// loops, and the kept loop is not unrolled again. Its exit block came before it
+// and its preheader jumped to it: the LOOP that TPCHardwareLoops put after that
+// jump never ran.
 
 void main(tensor a, tensor out) {
   const int5 start = get_index_space_offset();

@@ -14,7 +14,7 @@
 //   got its own accumulator and the result was wrong. Habana's compiler
 //   refuses it with a warning. TPCPragmaChainUnroll gives it to LLVM's
 //   unroller instead, which unrolls it by the pragma's count in order, with a
-//   remainder loop (a kernel loop stepping by 4, then one by 1).
+//   remainder loop (a kernel loop stepping by 4 iterations, then one by 1).
 // - An f32 induction variable is unrolled with its step multiplied in f32:
 //   copies start at k + 0.1f, k + 0.2f, k + 0.3f and step by 0.4f. The bits of
 //   0.1f were multiplied by 4 as an integer before.
@@ -80,8 +80,8 @@ void main(tensor y, tensor out, int hidden) {
 // PIPE:      halt
 
 // ACC-NOT:  warning
-// ACC:      loop %S{{[0-9]+}}, 0, -4, >,
-// ACC:      loop %S{{[0-9]+}}, 0, -1, >,
+// ACC:      loop {{.*}}, 512, <,
+// ACC:      loop {{.*}}, 128, <,
 // ACC:      add.f32
 // ACC:      halt
 
@@ -104,7 +104,7 @@ void main(tensor y, tensor out, int hidden) {
 // FIVR:      halt
 
 // PRED-NOT:  warning
-// PRED:      loop %S{{[0-9]+}}, 0, -4, >,
-// PRED:      loop %S{{[0-9]+}}, 0, -1, >,
+// PRED:      loop {{.*}}, 256, <,
+// PRED:      loop {{.*}}, 64, <,
 // PRED:      add.i32 {{.*}}, %VP{{[0-9]+}}
 // PRED:      halt

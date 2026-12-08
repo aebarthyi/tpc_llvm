@@ -30,6 +30,12 @@
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
+#ifdef LLVM_TPC_COMPILER
+#include "llvm/IR/ConstantRange.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/PatternMatch.h"
+#include "llvm/TargetParser/Triple.h"
+#endif
 #include "llvm/IR/ProfDataUtils.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
@@ -52,6 +58,13 @@ static cl::opt<bool> UnrollRuntimeMultiExit(
     "unroll-runtime-multi-exit", cl::init(false), cl::Hidden,
     cl::desc("Allow runtime unrolling for loops with multiple exits, when "
              "epilog is generated"));
+#ifdef LLVM_TPC_COMPILER
+static cl::opt<bool> UnrollRuntimeSharedCounter(
+    "unroll-runtime-shared-counter", cl::init(true), cl::Hidden,
+    cl::desc("On TPC, let the unrolled loop and its epilogue test the counter "
+             "of the original loop, and reach them with one check"));
+#endif
+
 static cl::opt<bool> UnrollRuntimeOtherExitPredictable(
     "unroll-runtime-other-exit-predictable", cl::init(false), cl::Hidden,
     cl::desc("Assume the non latch exit block to be predictable"));
@@ -537,6 +550,289 @@ static Loop *CloneLoopBlocks(Loop *L, Value *NewIter,
   return NewLoop;
 }
 
+#ifdef LLVM_TPC_COMPILER
+// A TPC hardware loop tests its counter before the first iteration, so a loop
+// `for (i = Start; i < End; i += Step)` is one LOOP instruction. Unrolled as
+// for other targets, it is a jump for no iterations, the trip count, its
+// remainder, a jump for fewer than Count iterations, two loops that count from
+// zero beside i, and a check for a remainder between them: more than the
+// iterations of a short loop take. Both loops can test i itself,
+//
+//   Bound = End -sat (Count - 1) * Step
+//   if (Start < Bound) do { Count iterations } while ((i += Count * Step) <
+//                                                     Bound);
+//   for (; i < End; i += Step) ...
+//
+// where the subtraction saturates, so that Start < Bound is exactly "at least
+// Count iterations". The epilogue's test is right for no iterations too, which
+// makes the original loop's own guard unnecessary.
+namespace {
+struct SharedCounter {
+  Instruction *Next; // IV + Step
+  PHINode *IV;
+  Value *Start, *End;
+  ConstantInt *Distance; // (Count - 1) * Step
+};
+} // namespace
+
+/// Whether \p Br goes to its successor \p Succ only if \p Start < \p End
+/// (\p Below), or only if not.
+static bool isTakenIf(const CondBrInst *Br, const BasicBlock *Succ,
+                      const Value *Start, const Value *End, bool Below) {
+  auto *Cmp = dyn_cast<ICmpInst>(Br->getCondition());
+  if (!Cmp || Br->getSuccessor(0) == Br->getSuccessor(1))
+    return false;
+  CmpInst::Predicate Pred = Cmp->getPredicate();
+  if (Br->getSuccessor(0) != Succ)
+    Pred = CmpInst::getInversePredicate(Pred);
+  if (Cmp->hasSameSign() && CmpInst::isUnsigned(Pred))
+    Pred = ICmpInst::getFlippedSignednessPredicate(Pred);
+  const Value *X = Cmp->getOperand(0), *Y = Cmp->getOperand(1);
+  if (X == End || Y == Start) {
+    std::swap(X, Y);
+    Pred = CmpInst::getSwappedPredicate(Pred);
+  }
+  // Now X is Start or Y is End, if either is there.
+  if (X == Start && Y == End)
+    return Below ? Pred == CmpInst::ICMP_SLT
+                 : Pred == CmpInst::ICMP_SGE || Pred == CmpInst::ICMP_SGT ||
+                       Pred == CmpInst::ICMP_EQ;
+  if (auto *S = dyn_cast<ConstantInt>(Start))
+    if (auto *K = dyn_cast<ConstantInt>(X); K && Y == End) {
+      auto Ends = ConstantRange::makeExactICmpRegion(
+          CmpInst::getSwappedPredicate(Pred), K->getValue());
+      return !Ends.isEmptySet() &&
+             (Below ? Ends.getSignedMin().sgt(S->getValue())
+                    : Ends.getSignedMax().sle(S->getValue()));
+    }
+  if (auto *E = dyn_cast<ConstantInt>(End))
+    if (auto *K = dyn_cast<ConstantInt>(Y); K && X == Start) {
+      auto Starts = ConstantRange::makeExactICmpRegion(Pred, K->getValue());
+      return !Starts.isEmptySet() &&
+             (Below ? Starts.getSignedMax().slt(E->getValue())
+                    : Starts.getSignedMin().sge(E->getValue()));
+    }
+  return false;
+}
+
+/// Whether \p L is entered only when \p Start < \p End.
+static bool startsBelow(const Loop *L, Value *Start, Value *End,
+                        ScalarEvolution &SE, const DominatorTree *DT) {
+  if (SE.isLoopEntryGuardedByCond(L, CmpInst::ICMP_SLT, SE.getSCEV(Start),
+                                  SE.getSCEV(End)))
+    return true;
+  // SCEV goes up single predecessors, which end at an earlier loop that has
+  // been unrolled here: it can be passed by either of its loops.
+  const BasicBlock *PreHeader = L->getLoopPreheader();
+  const DomTreeNode *N = DT ? DT->getNode(PreHeader) : nullptr;
+  for (unsigned Depth = 0; N && N->getIDom() && Depth < 32; ++Depth) {
+    N = N->getIDom();
+    const BasicBlock *BB = N->getBlock();
+    if (auto *Br = dyn_cast<CondBrInst>(BB->getTerminator()))
+      for (const BasicBlock *Succ : {Br->getSuccessor(0), Br->getSuccessor(1)})
+        if (isTakenIf(Br, Succ, Start, End, /*Below=*/true) &&
+            DT->dominates(BasicBlockEdge(BB, Succ), PreHeader))
+          return true;
+  }
+  return false;
+}
+
+/// The counter of \p L, if L runs while its next value is below an invariant
+/// (signed) and is entered only when its start is.
+static std::optional<SharedCounter> getSharedCounter(Loop *L, unsigned Count,
+                                                     ScalarEvolution &SE,
+                                                     const DominatorTree *DT) {
+  using namespace PatternMatch;
+  BasicBlock *Latch = L->getLoopLatch(), *Header = L->getHeader();
+  if (!UnrollRuntimeSharedCounter || L->getExitingBlock() != Latch ||
+      Header->getModule()->getTargetTriple().getArch() != Triple::tpc)
+    return std::nullopt;
+  auto *Br = cast<CondBrInst>(Latch->getTerminator());
+  auto *Cmp = dyn_cast<ICmpInst>(Br->getCondition());
+  if (!Cmp)
+    return std::nullopt;
+  CmpInst::Predicate Pred = Cmp->getPredicate();
+  Value *X = Cmp->getOperand(0), *End = Cmp->getOperand(1);
+  if (!L->isLoopInvariant(End)) {
+    std::swap(X, End);
+    Pred = CmpInst::getSwappedPredicate(Pred);
+  }
+  if (Br->getSuccessor(0) != Header)
+    Pred = CmpInst::getInversePredicate(Pred);
+  if (Pred == CmpInst::ICMP_ULT && Cmp->hasSameSign())
+    Pred = CmpInst::ICMP_SLT;
+
+  PHINode *IV;
+  const APInt *Step;
+  if (!L->isLoopInvariant(End) || !End->getType()->isIntegerTy(32) ||
+      !match(X, m_Add(m_Phi(IV), m_APInt(Step))) || IV->getParent() != Header ||
+      IV->getIncomingValueForBlock(Latch) != X || !Step->isStrictlyPositive()) {
+    LLVM_DEBUG(dbgs() << "Does not count up to a fixed end: " << *Cmp << "\n");
+    return std::nullopt;
+  }
+  auto *Next = cast<Instruction>(X);
+  // A counter that starts below End meets it in steps of one; otherwise it must
+  // not wrap past it.
+  if (!(Pred == CmpInst::ICMP_SLT && Next->hasNoSignedWrap()) &&
+      !(Pred == CmpInst::ICMP_NE && Step->isOne()))
+    return std::nullopt;
+  bool Overflow;
+  APInt Distance = Step->smul_ov(APInt(32, Count - 1), Overflow);
+  Value *Start = IV->getIncomingValueForBlock(L->getLoopPreheader());
+  if (Overflow || !startsBelow(L, Start, End, SE, DT)) {
+    LLVM_DEBUG(dbgs() << "Not known to start below its end: " << *IV << "\n  "
+                      << *Cmp << "\n  start " << *SE.getSCEV(Start) << " end "
+                      << *SE.getSCEV(End) << "\n");
+    return std::nullopt;
+  }
+  return SharedCounter{Next, IV, Start, End,
+                       ConstantInt::get(End->getContext(), Distance)};
+}
+
+/// Let the unrolled loop \p L (not unrolled yet) and its epilogue, connected by
+/// ConnectEpilog, test the counter \p C of the original loop.
+static void shareCounter(Loop *L, const SharedCounter &C, BasicBlock *PreHeader,
+                         BasicBlock *NewExit, BasicBlock *EpilogPreHeader,
+                         ValueToValueMapTy &VMap, DominatorTree *DT,
+                         LoopInfo *LI, ScalarEvolution &SE,
+                         AssumptionCache &AC) {
+  DomTreeUpdater DTU(DT, DomTreeUpdater::UpdateStrategy::Eager);
+  BasicBlock *Latch = L->getLoopLatch(), *Header = L->getHeader();
+  SmallVector<WeakTrackingVH, 8> Dead;
+  auto SetCondition = [&](CondBrInst *Br, Value *Cond) {
+    Dead.push_back(Br->getCondition());
+    Br->setCondition(Cond);
+  };
+
+  // The way into the unrolled loop, and its latch.
+  auto *Few = cast<CondBrInst>(PreHeader->getTerminator());
+  assert(Few->getSuccessor(0) == EpilogPreHeader);
+  IRBuilder<> B(Few);
+  Value *Bound = B.CreateBinaryIntrinsic(Intrinsic::ssub_sat, C.End, C.Distance,
+                                         nullptr, "unr.end");
+  SetCondition(Few, B.CreateICmpSGE(C.Start, Bound, "unr.few"));
+  auto *LatchBr = cast<CondBrInst>(Latch->getTerminator());
+  B.SetInsertPoint(LatchBr);
+  SetCondition(LatchBr, B.CreateICmp(LatchBr->getSuccessor(0) == Header
+                                         ? CmpInst::ICMP_SLT
+                                         : CmpInst::ICMP_SGE,
+                                     C.Next, Bound, "unr.cmp"));
+
+  // The epilogue's latch. Its own counter goes.
+  auto *EpilogLatchBr =
+      cast<CondBrInst>(cast<BasicBlock>(VMap[Latch])->getTerminator());
+  B.SetInsertPoint(EpilogLatchBr);
+  assert(EpilogLatchBr->getSuccessor(0) == VMap[Header]);
+  auto *EpilogIterCmp = cast<ICmpInst>(EpilogLatchBr->getCondition());
+  auto *EpilogIter = cast<PHINode>(
+      cast<Instruction>(EpilogIterCmp->getOperand(0))->getOperand(0));
+  EpilogLatchBr->setCondition(B.CreateICmpSLT(VMap[C.Next], C.End, "epil.cmp"));
+  EpilogIterCmp->eraseFromParent();
+  RecursivelyDeleteDeadPHINode(EpilogIter);
+  // Its trip count no longer shows that it is too short to pipeline.
+  addStringMetadataToLoop(LI->getLoopFor(EpilogLatchBr->getParent()),
+                          "llvm.loop.pipeline.disable", 1);
+  addStringMetadataToLoop(L, "llvm.loop.tpc.unrolled", 1);
+  for (Instruction &I : make_early_inc_range(*EpilogPreHeader))
+    if (auto *Assume = dyn_cast<AssumeInst>(&I)) {
+      Dead.push_back(Assume->getArgOperand(0));
+      AC.unregisterAssumption(Assume);
+      Assume->eraseFromParent();
+    }
+
+  // The way into the epilogue: the check for iterations left moves from the
+  // exit of the unrolled loop to the block both ways lead to.
+  auto *Left = cast<CondBrInst>(NewExit->getTerminator());
+  assert(Left->getSuccessor(0) == EpilogPreHeader);
+  BasicBlock *Exit = Left->getSuccessor(1);
+  BasicBlock *EpilogEntry =
+      SplitBlock(EpilogPreHeader, EpilogPreHeader->getTerminator(), DT, LI);
+  EpilogEntry->setName(Header->getName() + ".epil.entry");
+
+  // The original loop's guard goes if it only tests the same, and if all that
+  // follows the loop on the way to the block it jumps to is merging values.
+  BasicBlock *Guard = PreHeader->getSinglePredecessor(), *Join = nullptr;
+  if (auto *Br = Guard ? dyn_cast<CondBrInst>(Guard->getTerminator()) : nullptr;
+      Br && LI->getLoopFor(Guard) == LI->getLoopFor(PreHeader)) {
+    Join = Br->getSuccessor(Br->getSuccessor(0) == PreHeader);
+    if (Exit->getSingleSuccessor() != Join ||
+        !isTakenIf(Br, Join, C.Start, C.End, /*Below=*/false) ||
+        &*Exit->getFirstNonPHIIt() != Exit->getTerminator() ||
+        !all_of(drop_end(*PreHeader), [](Instruction &I) {
+          return isSafeToSpeculativelyExecute(&I);
+        }))
+      Join = nullptr;
+  }
+  // What a value that leaves the loop is when the guard skips it.
+  SmallDenseMap<PHINode *, Value *, 8> Skipped;
+  if (Join)
+    for (PHINode &PN : Join->phis()) {
+      Value *V = PN.getIncomingValueForBlock(Guard);
+      Value *Out = PN.getIncomingValueForBlock(Exit);
+      auto *OutPN = dyn_cast<PHINode>(Out);
+      if (OutPN && OutPN->getParent() == Exit
+              ? Skipped.try_emplace(OutPN, V).first->second != V
+              : Out != V) {
+        Join = nullptr;
+        Skipped.clear();
+        break;
+      }
+    }
+
+  for (PHINode &PN : Exit->phis()) {
+    int Idx = PN.getBasicBlockIndex(NewExit);
+    auto *Out = cast<PHINode>(PN.getIncomingValue(Idx));
+    Value *FromLatch = Out->getIncomingValueForBlock(Latch);
+    Value *FromStart = Skipped.lookup(&PN);
+    // A value the epilogue starts with, mostly.
+    PHINode *Merged = nullptr;
+    for (PHINode &Init : EpilogPreHeader->phis()) {
+      auto *Unr = dyn_cast<PHINode>(Init.getIncomingValueForBlock(NewExit));
+      if (Unr && Unr->getParent() == NewExit &&
+          Unr->getIncomingValueForBlock(Latch) == FromLatch &&
+          (!FromStart || Init.getIncomingValueForBlock(PreHeader) == FromStart))
+        Merged = &Init;
+    }
+    if (!Merged) {
+      Merged = PHINode::Create(PN.getType(), 2, PN.getName() + ".left");
+      Merged->insertBefore(EpilogPreHeader->getFirstNonPHIIt());
+      // Without the guard's value, the epilogue runs when PreHeader leads here.
+      Merged->addIncoming(
+          FromStart ? FromStart : PoisonValue::get(PN.getType()), PreHeader);
+      Merged->addIncoming(Out, NewExit);
+    }
+    PN.setIncomingValue(Idx, Merged);
+    PN.setIncomingBlock(Idx, EpilogPreHeader);
+    SE.forgetValue(&PN);
+  }
+  Dead.push_back(Left->getCondition());
+  B.SetInsertPoint(Left);
+  B.CreateBr(EpilogPreHeader);
+  Left->eraseFromParent();
+  Instruction *OldBr = EpilogPreHeader->getTerminator();
+  B.SetInsertPoint(OldBr);
+  auto *Init = cast<PHINode>(VMap[C.IV])->getIncomingValueForBlock(EpilogEntry);
+  B.CreateCondBr(B.CreateICmpSLT(Init, C.End, "epil.left"), EpilogEntry, Exit);
+  OldBr->eraseFromParent();
+  DTU.applyUpdates({{DominatorTree::Delete, NewExit, Exit},
+                    {DominatorTree::Insert, EpilogPreHeader, Exit}});
+
+  if (Join) {
+    for (PHINode &PN : Join->phis())
+      SE.forgetValue(&PN);
+    Join->removePredecessor(Guard, /*KeepOneInputPHIs=*/true);
+    auto *Br = cast<CondBrInst>(Guard->getTerminator());
+    Dead.push_back(Br->getCondition());
+    B.SetInsertPoint(Br);
+    B.CreateBr(PreHeader);
+    Br->eraseFromParent();
+    DTU.applyUpdates({{DominatorTree::Delete, Guard, Join}});
+    MergeBlockIntoPredecessor(PreHeader, &DTU, LI);
+  }
+  RecursivelyDeleteTriviallyDeadInstructionsPermissive(Dead);
+}
+#endif
+
 /// Returns true if we can profitably unroll the multi-exit loop L.
 static bool canProfitablyRuntimeUnrollMultiExitLoop(
     Loop *L, const TargetTransformInfo *TTI,
@@ -789,6 +1085,15 @@ bool llvm::UnrollRuntimeLoopRemainder(
     return false;
   }
 
+#ifdef LLVM_TPC_COMPILER
+  std::optional<SharedCounter> Counter;
+  if (PreserveLCSSA && SE->loopHasNoAbnormalExits(L))
+    Counter = getSharedCounter(L, Count, *SE, DT);
+  // The iterations left can only come last on the same counter.
+  if (Counter)
+    UseEpilogRemainder = true;
+#endif
+
   // Loop structure is the following:
   //
   // PreHeader
@@ -1038,6 +1343,17 @@ bool llvm::UnrollRuntimeLoopRemainder(
     }
   }
 
+#ifdef LLVM_TPC_COMPILER
+  if (Counter) {
+    ConnectEpilog(L, ModVal, NewExit, LatchExit, PreHeader, EpilogPreHeader,
+                  NewPreHeader, VMap, DT, LI, PreserveLCSSA, *SE, Count, *AC,
+                  OriginalLoopProb);
+    // The trip count is not needed after all.
+    Expander.clear();
+    shareCounter(L, *Counter, PreHeader, NewExit, EpilogPreHeader, VMap, DT, LI,
+                 *SE, *AC);
+  } else
+#endif
   if (UseEpilogRemainder) {
     // Connect the epilog code to the original loop and update the
     // PHI functions.

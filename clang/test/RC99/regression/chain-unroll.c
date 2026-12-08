@@ -46,6 +46,7 @@ void main(tensor a, tensor out) {
 }
 
 // CHECK:         loop {{.*}}, 4, <, [[REST:\.LBB0_[0-9]+]]
+// CHECK:         {{^\.LBB0_}}
 // CHECK-COUNT-4: add.f32
 // CHECK-NOT:     add.f32
 // CHECK:         [[REST]]:
@@ -60,14 +61,17 @@ void main(tensor a, tensor out) {
 // ONCE:          halt
 
 // PREFIX:        loop {{.*}}, 4, <, [[REST:\.LBB0_[0-9]+]]
+// PREFIX:        {{^\.LBB0_}}
 // PREFIX:        st_tnsr 0x1, %I[[R:[0-9]+]],
 // PREFIX-NOT:    st_tnsr 0x1, %I[[R]],
 // PREFIX:        [[REST]]:
 
-// STRIDE:         loop {{.*}}, -4, >, [[REST:\.LBB0_[0-9]+]]
+// STRIDE:         loop {{.*}}, 256, <, [[REST:\.LBB0_[0-9]+]]
+// STRIDE:         {{^\.LBB0_}}
 // STRIDE-COUNT-4: add.f32
+// STRIDE-NOT:     add.f32
 // STRIDE:         [[REST]]:
-// STRIDE:         loop {{.*}}, -1, >,
+// STRIDE:         loop {{.*}}, 64, <,
 // STRIDE:         add.f32
 // STRIDE-NOT:     add.f32
 // STRIDE:         halt
