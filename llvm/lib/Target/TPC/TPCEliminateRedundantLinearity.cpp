@@ -373,6 +373,10 @@ private:
   bool dfs(const DDGNode &N) {
     if (NodeToState[&N] == NodeState::Processing)
       return true; // Cycle in the graph.
+    // Reached before on another path. Going through it again for each path is
+    // exponential in a graph that splits and joins.
+    if (NodeToState[&N] == NodeState::Processed)
+      return false;
 
     NodeToState[&N] = NodeState::Processing;
     bool HasCycle = false;
@@ -431,9 +435,15 @@ private:
 
       ProcessedNodes.insert(NodeFromQueue);
 
-      if (!isSingleInstructionSimpleNode(*NodeFromQueue) ||
-          isTransformTargetNode(*NodeFromQueue))
+      if (!isSingleInstructionSimpleNode(*NodeFromQueue))
         continue;
+      if (isTransformTargetNode(*NodeFromQueue)) {
+        // A load that unpacks does so for all its users: the store of a row
+        // that is also converted belongs to the component.
+        if (isTensorLdNode(*NodeFromQueue))
+          enqueueFwdNodes(*NodeFromQueue);
+        continue;
+      }
 
       enqueueFwdNodes(*NodeFromQueue);
       enqueueBwdNodes(*NodeFromQueue);
@@ -450,9 +460,20 @@ private:
 
   void enqueueBwdNodes(const DDGNode &N) {
     enumerateBwdNodes(N, [&](const DDGNode &Parent) {
-      if (!ProcessedNodes.contains(&Parent))
+      if (!ProcessedNodes.contains(&Parent) && hasLanes(Parent))
         Queue.insert(&Parent);
     });
+  }
+
+  /// Whether the order of elements means anything for what N computes. A
+  /// scalar, such as the condition of a select, or a coordinate is the same
+  /// for every lane; following it leads through the loop counters to most of
+  /// the function.
+  static bool hasLanes(const DDGNode &N) {
+    if (!isSingleInstructionSimpleNode(N))
+      return true;
+    const auto *VT = dyn_cast<FixedVectorType>(getFirstInstruction(N)->getType());
+    return VT && VT->getNumElements() > 5;
   }
 
   static bool isTransformTargetNode(const DDGNode &N) {
@@ -1786,9 +1807,26 @@ static std::uint64_t getSwitchPatchProposalForInpTensorLdNode(
   return 0;
 }
 
+/// The store switches that put back the order of the elements that a load with
+/// the switches UnpackPatch changes.
+static std::optional<std::uint64_t>
+getStorePackForLoadUnpack(const std::uint64_t UnpackPatch) {
+  switch (UnpackPatch) {
+  case TPCII::SW_UNPCK_16_TO_32 | TPCII::SW_UNPACK:
+    return SwPack32To16;
+  case TPCII::SW_UNPCK_8_TO_16 | TPCII::SW_UNPACK:
+    return SwPack16To8;
+  case TPCII::SW_UNPCK_8_TO_32 | TPCII::SW_UNPACK:
+    return SwPack32To8;
+  default:
+    return std::nullopt;
+  }
+}
+
 static std::uint64_t getSwitchPatchProposalForOutTensorStNode(
     const DDGNode &OutputTensorStNode,
     const DDGNodes &TPCConvertLinearBoundaryNodes,
+    const NodeToSwitchPatch &TensorLdNodeToSwitchPatch,
     const GraphComponent &Component) {
   assert(Component.isOutNode(OutputTensorStNode));
 
@@ -1811,6 +1849,25 @@ static std::uint64_t getSwitchPatchProposalForOutTensorStNode(
       return SwitchPatch.value();
   }
 
+  // The loaded vector is both converted and stored as it is, for example a
+  // row that is copied and also widened:
+  //    %vec_1 = @llvm.tpc.ld.tnsr ...            (to be unpacked)
+  //    @llvm.tpc.st.tnsr %vec_1 ...
+  //    %vec_2 = @llvm.tpc.convert.linear %vec_1 ...
+  for (const auto &NodeAndPatch : TensorLdNodeToSwitchPatch) {
+    const DDGNode &Ld = *NodeAndPatch.first;
+    const std::optional<std::uint64_t> SwitchPatch =
+        getStorePackForLoadUnpack(NodeAndPatch.second);
+    if (!SwitchPatch || !hasPath(Ld, OutputTensorStNode, Component))
+      continue;
+    if (getFirstInstruction(Ld)->getType()->getScalarSizeInBits() ==
+        getFirstInstruction(OutputTensorStNode)
+            ->getOperand(2)
+            ->getType()
+            ->getScalarSizeInBits())
+      return *SwitchPatch;
+  }
+
   // Leave instruction as is and hope it helps.
   return 0;
 }
@@ -1827,17 +1884,18 @@ static TransformPlan getTransformProposal(const GraphComponent &Component) {
   }
 
   // Collect tensor store / load nodes and make switch patch proposal.
-  for (const DDGNode *N : Component.nodes()) {
+  // The stores of what the loads give depend on the loads' proposals.
+  for (const DDGNode *N : Component.nodes())
     if (isTensorLdNode(*N) && Component.isInpNode(*N))
       RV.TensorLdNodeToSwitchPatch[N] =
           getSwitchPatchProposalForInpTensorLdNode(*N, RV.TPCConvertLinearNodes,
                                                    Component);
-
+  for (const DDGNode *N : Component.nodes())
     if (isTensorStNode(*N) && Component.isOutNode(*N))
       RV.TensorStNodeToSwitchPatch[N] =
-          getSwitchPatchProposalForOutTensorStNode(*N, RV.TPCConvertLinearNodes,
-                                                   Component);
-  }
+          getSwitchPatchProposalForOutTensorStNode(
+              *N, RV.TPCConvertLinearNodes, RV.TensorLdNodeToSwitchPatch,
+              Component);
 
   LLVM_DEBUG(if (!RV.TensorStNodeToSwitchPatch.empty() ||
                  !RV.TensorLdNodeToSwitchPatch.empty()) {
