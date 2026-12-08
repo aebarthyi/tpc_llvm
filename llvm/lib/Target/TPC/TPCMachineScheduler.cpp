@@ -33,6 +33,15 @@ static cl::opt<bool> TPCUseIterativeSched("tpc-enable-iterative-scheduler",
 static cl::opt<int> VlmSpillsAllowed("tpc-vlm-spills-allowed", cl::Hidden,
     cl::init(-1), cl::desc("How many vector registers can be spilled (default is 16Kb of VLM)."));
 
+static cl::opt<bool> TryTight(
+    "tpc-sched-tight", cl::Hidden, cl::init(true),
+    cl::desc("Schedule a block that needs more vector registers than there are "
+             "again within them, and keep that if it takes no longer"));
+
+// The vector registers such a schedule leaves free, in the order they are
+// tried. The allocator can need a few more than the block at its fullest.
+static constexpr int TightMargins[] = {4, 1};
+
 static cl::opt<bool> TPCIgnoreBBRegPressure("tpc-ignore-bb-reg-pressure",
     cl::Hidden, cl::ZeroOrMore, cl::init(false));
 
@@ -78,6 +87,11 @@ public:
   // Scheduling stage number.
   unsigned Stage;
   bool ScheduleForMinRegs;
+  // Schedule for speed, but within the vector registers: the number of them the
+  // region may use, if so.
+  std::optional<int> TightLimit;
+  // Whether no other limit is tried after this one.
+  bool LastTry = false;
 
   // Current region index.
   size_t RegionIdx;
@@ -89,6 +103,18 @@ public:
   // Records if a region is not yet scheduled, or schedule has been reverted,
   // or we generally desire to reschedule it.
   BitVector RescheduleRegions;
+
+  // The first schedule of a region that needs too many vector registers, while
+  // others within them are tried: the instructions with the slots chosen, and
+  // their indexes.
+  struct FirstSchedule {
+    SmallVector<std::pair<MachineInstr *, const MCInstrDesc *>, 0> Order;
+    SlotIndexes::EntryList Indexes;
+    unsigned Length; // in cycles
+    int Excess;      // vector registers more than there are
+    int Through;     // vectors that live through the region unused
+  };
+  DenseMap<size_t, FirstSchedule> FirstSchedules;
 
   TPCMachineScheduler(MachineSchedContext *C,
                       std::unique_ptr<MachineSchedStrategy> S)
@@ -108,6 +134,7 @@ public:
   void dumpDAG();
   RegisterPressure& getCurrRegPressure();
   int vectorsLiveThrough();
+  unsigned regionLength();
   int liveThrough(function_ref<int(const TargetRegisterClass *)> Weight);
 };
 
@@ -531,6 +558,42 @@ int TPCMachineScheduler::liveThrough(
   return N;
 }
 
+/// The cycles the region takes in the order it has, each instruction issued
+/// once its operands are ready, its slot is free and those before it have
+/// issued. (The strategy's own count leaves out the latencies when it schedules
+/// for the fewest registers.)
+unsigned TPCMachineScheduler::regionLength() {
+  DenseMap<const SUnit *, unsigned> Issued;
+  unsigned Cycle = 0, Used = 0;
+  for (MachineInstr &MI : *this) {
+    const SUnit *SU = getSUnit(&MI);
+    if (!SU)
+      continue;
+    unsigned Ready = 0;
+    for (const SDep &P : SU->Preds)
+      if (auto It = Issued.find(P.getSUnit()); It != Issued.end())
+        Ready = std::max(Ready, It->second + P.getLatency());
+    if (Ready > Cycle) {
+      Cycle = Ready;
+      Used = 0;
+    }
+    const MCInstrDesc &D = MI.getDesc();
+    const unsigned Slot = MI.isPseudo()           ? 0
+                          : TPCII::isLoadInst(D)  ? 1
+                          : TPCII::isSPUInst(D)   ? 2
+                          : TPCII::isVPUInst(D)   ? 4
+                          : TPCII::isStoreInst(D) ? 8
+                                                  : 0;
+    if (Used & Slot) {
+      ++Cycle;
+      Used = 0;
+    }
+    Used |= Slot;
+    Issued[SU] = Cycle;
+  }
+  return Cycle + 1;
+}
+
 RegisterPressure& TPCMachineScheduler::getCurrRegPressure() {
   const RegPressureTracker &TopRPTracker = getTopRPTracker();
   RegPressureTracker &RPTracker = const_cast<RegPressureTracker&>(TopRPTracker);
@@ -754,6 +817,51 @@ void TPCMachineScheduler::schedule() {
     tooManyRegs = true;
   }
 
+  // Spills that fit in VLM can still take most of the block's time: the
+  // allocator evicts the values that live longest, such as an operand of every
+  // copy of an unrolled body, and loads them again at each use. Two registers
+  // too many made the hot loops of wright's kda_commit 40% longer. What spills
+  // cost is not known here, and a longer schedule without them was slower as
+  // often as not, so one is only taken if it is as short.
+  unsigned Length = 0;
+  int Excess = 0, Through = 0;
+  if (TryTight && !tooManyRegs && !ShortOfVlm) {
+    Excess = int(VectorPressure) - int(VlmLimit);
+    if (Excess + int(VlmLimit) / 2 > 0)
+      Excess += Through = vectorsLiveThrough();
+    Length = regionLength();
+    LLVM_DEBUG(dbgs() << "BB#" << BB->getNumber() << " stage " << Stage
+                      << " length " << Length << " excess " << Excess << "\n");
+  }
+  FirstSchedule *First = TightLimit ? &FirstSchedules[RegionIdx] : nullptr;
+  if (First) {
+    if (!tooManyRegs && Length <= First->Length && Excess < First->Excess) {
+      placeDebugValues();
+      return;
+    }
+    // Back to the original order for the next try, or to the first schedule,
+    // with the slots that had chosen.
+    for (auto [MI, Desc] : First->Order)
+      MI->setDesc(*Desc);
+    if (LastTry) {
+      auto MIs = make_first_range(First->Order);
+      Unsched.assign(MIs.begin(), MIs.end());
+    }
+    tooManyRegs = true;
+  } else if (!tooManyRegs && Stage == InitialSchedule && Excess > 0) {
+    FirstSchedule &F = FirstSchedules[RegionIdx];
+    for (MachineInstr &MI : *this)
+      F.Order.push_back({&MI, &MI.getDesc()});
+    const SlotIndexes &Indexes = *LIS->getSlotIndexes();
+    F.Indexes =
+        Indexes.getEntriesBetween(Indexes.getIndexBefore(*RegionBegin),
+                                  Indexes.getIndexAfter(*std::prev(RegionEnd)));
+    F.Length = Length;
+    F.Excess = Excess;
+    F.Through = Through;
+    tooManyRegs = true;
+  }
+
   if (!tooManyRegs) {
     LLVM_DEBUG(dbgs() << "Pressure in desired limits, done BB#" << BB->getNumber() << "\n");
     LLVM_DEBUG(dbgs() << "    ... at stage " << Stage << "\n");
@@ -761,7 +869,7 @@ void TPCMachineScheduler::schedule() {
     return;
   }
 
-  if (Stage == LastStage) {
+  if (Stage == LastStage && !First) {
     // This is the last stage - we will not restore the original order
     // even if the scheduling done does not meet regpressure criteria.
     // If we do not stop here and restore the original order as final order
@@ -784,7 +892,7 @@ void TPCMachineScheduler::schedule() {
   //
   LLVM_DEBUG(dbgs() << "Attempting to revert scheduling BB#" << BB->getNumber() << "\n");
   initRegPressure();
-  RescheduleRegions[RegionIdx] = Stage != LastStage;
+  RescheduleRegions[RegionIdx] = Stage != LastStage || (First && !LastTry);
   RegionEnd = RegionBegin;
   for (MachineInstr *MI : Unsched) {
 
@@ -820,6 +928,14 @@ void TPCMachineScheduler::schedule() {
   }
   RegionBegin = Unsched.front()->getIterator();
   Regions[RegionIdx] = std::make_pair(RegionBegin, RegionEnd);
+
+  // The tries must not change what the allocator spills.
+  if (First && LastTry) {
+    SlotIndexes &Indexes = *LIS->getSlotIndexes();
+    Indexes.restoreEntriesBetween(Indexes.getIndexBefore(*RegionBegin),
+                                  Indexes.getIndexAfter(*std::prev(RegionEnd)),
+                                  First->Indexes);
+  }
 
   placeDebugValues();
 }
@@ -884,7 +1000,25 @@ void TPCMachineScheduler::finalizeSchedule() {
                  else dbgs() << "End";
                  dbgs() << " RegionInstrs: " << NumRegionInstrs << '\n');
 
-      schedule();
+      if (auto First = FirstSchedules.find(RegionIdx);
+          Stage == Reschedule && First != FirstSchedules.end()) {
+        ScheduleForMinRegs = false;
+        for (const int &Margin : TightMargins) {
+          TightLimit = int(RegClassInfo->getRegPressureSetLimit(
+                           TPC::RegisterPressureSets::VRF)) -
+                       First->second.Through - Margin;
+          LastTry = &Margin == std::prev(std::end(TightMargins));
+          schedule();
+          if (!RescheduleRegions[RegionIdx])
+            break;
+          exitRegion();
+          enterRegion(MBB, RegionBegin, RegionEnd, NumRegionInstrs);
+        }
+        TightLimit.reset();
+        ScheduleForMinRegs = true;
+      } else {
+        schedule();
+      }
 
       exitRegion();
       ++RegionIdx;
@@ -1538,6 +1672,8 @@ static const int PenaltyForSetIndex = 50;
 /// Penalty for unspillable reg definition if number of regs exceeds limit.
 static const int PenaltyNonSpillable = 4000;
 
+/// Penalty for each vector register over the limit of a tight schedule.
+static const int PenaltyOverTightLimit = 4000;
 
 /// Single point to compute overall scheduling cost.
 /// TODO: add more heuristics.
@@ -1712,6 +1848,15 @@ int TPCSchedStrategy::SchedulingCost(ReadyQueue &Q, SUnit *SU,
       // the penalty to be big enough
       Penalty += PenaltyNonSpillable;
     }
+  }
+
+  // Near the limit, an instruction that frees a vector register goes before one
+  // that takes one, even if it has to wait.
+  if (!isPostRA && DAG->TightLimit && Q.getID() == TopQID) {
+    const int Over =
+        int(getRegPressure(SU, &TPC::VRFRegClass)) - *DAG->TightLimit;
+    if (Over > 0)
+      Penalty += Over * PenaltyOverTightLimit;
   }
 
   if (!isPostRA && isDefADRF(SU)) {

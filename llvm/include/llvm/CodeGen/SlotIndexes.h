@@ -643,6 +643,22 @@ class raw_ostream;
 
     /// Renumber all indexes using the default instruction distance.
     LLVM_ABI void packIndexes();
+
+#ifdef LLVM_TPC_COMPILER
+    /// The entries between two indexes in order, each with its instruction, or
+    /// null for one that an instruction left behind when it moved.
+    using EntryList =
+        SmallVector<std::pair<IndexListEntry *, MachineInstr *>, 0>;
+    LLVM_ABI EntryList getEntriesBetween(SlotIndex Before,
+                                         SlotIndex After) const;
+
+    /// Make the entries between two indexes what they were when
+    /// getEntriesBetween() returned \p Entries. The instructions there have
+    /// been moved since, but are in the same order again; the entries they left
+    /// behind would make the live ranges look longer to the spill weights.
+    LLVM_ABI void restoreEntriesBetween(SlotIndex Before, SlotIndex After,
+                                        const EntryList &Entries);
+#endif
   };
 
   // Specialize IntervalMapInfo for half-open slot index intervals.

@@ -270,6 +270,30 @@ void SlotIndexes::packIndexes() {
     Entry.setIndex(Index * SlotIndex::InstrDist);
 }
 
+#ifdef LLVM_TPC_COMPILER
+SlotIndexes::EntryList SlotIndexes::getEntriesBetween(SlotIndex Before,
+                                                      SlotIndex After) const {
+  EntryList Entries;
+  for (IndexListEntry &Entry :
+       make_range(std::next(Before.listEntry()->getIterator()),
+                  After.listEntry()->getIterator()))
+    Entries.push_back({&Entry, Entry.getInstr()});
+  return Entries;
+}
+
+void SlotIndexes::restoreEntriesBetween(SlotIndex Before, SlotIndex After,
+                                        const EntryList &Entries) {
+  const IndexList::iterator End = After.listEntry()->getIterator();
+  for (IndexListEntry &Entry : make_early_inc_range(
+           make_range(std::next(Before.listEntry()->getIterator()), End)))
+    indexList.remove(Entry);
+  // The live ranges know an instruction by the entry it has now.
+  for (auto [Entry, MI] : Entries)
+    indexList.insert(End, MI ? *getInstructionIndex(*MI).listEntry() : *Entry);
+  packIndexes();
+}
+#endif
+
 void SlotIndexes::print(raw_ostream &OS) const {
   for (const IndexListEntry &ILE : indexList) {
     OS << ILE.getIndex() << ' ';
