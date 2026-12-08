@@ -1,0 +1,68 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpclatresolver %s -o - | FileCheck %s
+
+# The instruction before a LOOP goes into its delay slot if it can. Compiled
+# with -g, a debug value can stand between the two. It was taken for that
+# instruction: its empty register operand failed an assertion, and without
+# assertions the slot got a NOP. The debug value has no code, so the instruction
+# before it is the one to move, as without -g.
+
+# CHECK:      DBG_VALUE $noreg
+# CHECK-NEXT: LOOPisi 0, killed $s0
+# CHECK-NEXT: BUNDLE implicit-def $v0
+# CHECK-NEXT:   NOPld
+# CHECK-NEXT:   NOPs
+# CHECK-NEXT:   $v0 = MOVvsp
+# CHECK-NEXT:   NOPst
+# CHECK-NEXT: }
+# CHECK-NOT:  {{[A-Z]}}
+# CHECK:      bb.1:
+
+--- |
+  define void @main(i32 %n, i32 %v) !dbg !4 {
+    ret void
+  }
+
+  !llvm.dbg.cu = !{!0}
+  !llvm.module.flags = !{!2, !3}
+
+  !0 = distinct !DICompileUnit(language: DW_LANG_C99, file: !1, emissionKind: FullDebug)
+  !1 = !DIFile(filename: "a.c", directory: "")
+  !2 = !{i32 2, !"Dwarf Version", i32 4}
+  !3 = !{i32 2, !"Debug Info Version", i32 3}
+  !4 = distinct !DISubprogram(name: "main", file: !1, line: 1, type: !5, unit: !0, spFlags: DISPFlagDefinition)
+  !5 = !DISubroutineType(types: !6)
+  !6 = !{null}
+  !7 = !DILocalVariable(name: "limit", scope: !4, file: !1, line: 2, type: !8)
+  !8 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+  !9 = !DILocation(line: 2, scope: !4)
+...
+---
+name:            main
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $s0, $s1
+    BUNDLE implicit-def $v0, implicit $sprf_true, implicit killed $s1, implicit undef $v0 {
+      NOPld
+      NOPs
+      $v0 = MOVvsp killed $s1, 2, 0, undef $v0, $sprf_true, 0
+      NOPst
+    }
+    DBG_VALUE $noreg, $noreg, !7, !DIExpression(), debug-location !9
+    LOOPisi 0, killed $s0, 1, 2, %bb.2, implicit-def $s32
+
+  bb.1:
+    successors: %bb.2, %bb.1
+    liveins: $i2, $v0
+    BUNDLE implicit $i2, implicit $v0, implicit $sprf_true {
+      NOPld
+      NOPs
+      NOPv
+      ST_TNSRvp $i2, 0, $v0, 0, $sprf_true, 0
+    }
+    LOOPEND %bb.2, %bb.1, implicit-def $s32
+
+  bb.2:
+    HALTs
+...

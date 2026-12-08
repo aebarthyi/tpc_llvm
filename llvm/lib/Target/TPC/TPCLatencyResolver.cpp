@@ -1714,6 +1714,16 @@ static MachineBasicBlock *GetNextNonEmptyMBB(const MachineBasicBlock &MBB) {
     return GetNextNonEmptyMBB(*NextMBB);
 }
 
+/// The instruction before \p MI that can go into its delay slot, if any. A
+/// debug value has no code, so it would leave the slot to the next instruction.
+static MachineInstr *getDelayCandidate(MachineInstr &MI) {
+  MachineBasicBlock::iterator I = MI.getIterator(), B = MI.getParent()->begin();
+  while (I != B)
+    if (--I; !I->isDebugInstr())
+      return &*I;
+  return nullptr;
+}
+
 static bool CheckDelayInstr(MachineInstr &MI, MachineInstr &LoopMI) {
   if (isNopInstr(&MI))
     return false;
@@ -1838,11 +1848,7 @@ void TPCLatencyResolver::fillLoopDelaySlot(MachineBasicBlock& MBB) {
   LLVM_DEBUG(dbgs() << "Filling Loop Delay Slot in BB#" << MBB.getNumber() << "\n");
 
   // Find LoopDelay candidate
-  if (LoopMI->getIterator() != MBB.begin()) {
-    MachineBasicBlock::iterator LI = LoopMI->getIterator();
-    MachineInstr &MI = *(std::prev(LI));
-    CandMI = &MI;
-  }
+  CandMI = getDelayCandidate(*LoopMI);
 
   if (DisableDelaySlotUtilization) {
     CandMI = nullptr;
@@ -1899,11 +1905,7 @@ void TPCLatencyResolver::fillJmpDelaySlot(MachineBasicBlock& MBB) {
         CandMI = nullptr;
       }
       else {
-        if (JumpMI->getIterator() != MBB.begin()) {
-          MachineBasicBlock::iterator LI = JumpMI->getIterator();
-          MachineInstr &MI = *(std::prev(LI));
-          CandMI = &MI;
-        }
+        CandMI = getDelayCandidate(*JumpMI);
       }
 
       // Check if the candidate is already in a delay slot of another JMP,
@@ -1915,13 +1917,9 @@ void TPCLatencyResolver::fillJmpDelaySlot(MachineBasicBlock& MBB) {
       // so it can't be moved below JMP 2.
       // The same is true for LOOP case, i.e. if the candidate is in
       // a delay slot of LOOP instruction.
-      if (CandMI && CandMI->getIterator() != MBB.begin()) {
-        MachineBasicBlock::iterator LI = CandMI->getIterator();
-        MachineInstr &MI = *(std::prev(LI));
-        if (isJmpInstr(&MI) || TPCII::isLoopInst(MI.getDesc())) {
-          CandMI = nullptr;
-        }
-      }
+      if (MachineInstr *Prev = CandMI ? getDelayCandidate(*CandMI) : nullptr;
+          Prev && (isJmpInstr(Prev) || TPCII::isLoopInst(Prev->getDesc())))
+        CandMI = nullptr;
 
       if (CandMI) {
         LLVM_DEBUG(dbgs() << "     Candidate:\n"; printMI(CandMI));
