@@ -85,6 +85,8 @@ static bool isPrintFWithValue(unsigned BI) {
   case TPC::BIprintf_h:
   case TPC::BIprintf_h8:
   case TPC::BIprintf_f8:
+  case TPC::BIprintf_l:
+  case TPC::BIprintf_ul:
     return true;
   default:
     return false;
