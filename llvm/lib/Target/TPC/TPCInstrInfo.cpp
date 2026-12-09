@@ -2528,6 +2528,22 @@ int TPCInstrInfo::getTPCOperandLatency(const InstrItineraryData *ItinData,
     isUseVectorPipe = true;
   }
 
+  // An LD_G with AUTO_INC to a vector reads its address and its predicate in
+  // the scalar pipe, where it steps the address, as one to a scalar does:
+  // Habana's compiler waits 7 cycles after GEN_ADDR for both, and with 2
+  // cycles from a predicate write the simulator loads only some lanes.
+  switch (UseMI.getOpcode()) {
+  case TPC::LD_G_P_INCvap:
+  case TPC::LD_G_P_INCvam:
+  case TPC::LD_G_P_INCg4vap:
+  case TPC::LD_G_P_INCg4vam:
+    if (UseRegClass == &TPC::ADRFRegClass || UseRegClass == &TPC::SPRFRegClass)
+      isUseVectorPipe = false;
+    break;
+  default:
+    break;
+  }
+
   // Skip extra arguments
   auto IsStTnsrSQZ = [](unsigned Opcode) {
     return Opcode == TPC::ST_TNSR_SQZ ||
