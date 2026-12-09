@@ -6,8 +6,11 @@ void main(int dest, int i) {
   int __local *dptr = (int __local *) dest;
   int5 ndx = get_index_space_offset();
 
-  ndx[i] = 15;  // expected-error{{index of vector type must be a constant integer expression}}
+  // A lane chosen at run time, as in Habana's compiler (GitHub issue #7; see
+  // CodeGen/int5-variable-index.c).
+  ndx[i] = 15;
   *dptr++ = ndx[1];
+  *dptr++ = ndx[i];
 
   ndx[-1] = 15;  // expected-error{{index of vector type is out of range}}
   *dptr++ = ndx[1];

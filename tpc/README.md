@@ -129,6 +129,11 @@ such inputs.
   `ld_g inc_1 l0cs`, so the high word comes from 1 byte after the low word;
   its `-O2` code steps 4 bytes, as the fork does at every level. `ld_st_g_64`
   always runs at `-O2`.
+* **An `int5` indexed by a variable at `-O0`.** Habana's compiler keeps the
+  coordinates in local memory and stores the first lane over the slot of the
+  index, so `c[d]` reads or writes the wrong lane. The fork selects the lane
+  in registers. `int5_variable_index` always runs at `-O2`, where Habana's code
+  is right for the loop form; its backend cannot select a direct `c[d] = x`.
 * **The carry read by an ADD with `SW_CARRY`.** Every integer ADD writes the
   carry, and Habana's scheduler moves adds across an ADD that reads it, so the
   carry can come from another add than the one before it in the source. The

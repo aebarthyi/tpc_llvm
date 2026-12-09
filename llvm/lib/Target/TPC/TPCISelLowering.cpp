@@ -183,6 +183,9 @@ static SDValue helperExtractSubRegSDValue(unsigned subReg, const SDLoc &DL,
   setOperationAction(ISD::EXTRACT_VECTOR_ELT, MVT::v2i8, Custom);
 
   setOperationAction(ISD::INSERT_VECTOR_ELT, MVT::v2i32, Custom);
+  // An int5 lane chosen at run time (lowerEXTRACT/INSERT_VECTOR_ELT).
+  setOperationAction(ISD::EXTRACT_VECTOR_ELT, MVT::v5i32, Custom);
+  setOperationAction(ISD::INSERT_VECTOR_ELT, MVT::v5i32, Custom);
   setOperationAction(ISD::INSERT_VECTOR_ELT, MVT::v2i16, Custom);
   setOperationAction(ISD::INSERT_VECTOR_ELT, MVT::v2i8, Custom);
 
@@ -10794,6 +10797,50 @@ SDValue TPCTargetLowering::lowerCONVERTUNSIGNED(SDValue Op,
       DAG.getTargetConstant(0, DL, MVT::i1), DAG, DL, false, nullptr);
 }
 
+// An int5 indexed by a value known only at run time, `c[d]` (Habana's compiler
+// accepts it in C; its backend goes through local memory or cannot select
+// it). Reading is a select over the five lanes; writing is a SET_INDX whose
+// dimension mask, 1 << d, is in a register (greco+), or five SET_INDX under
+// the compares d == lane. A lane outside 0..4 reads lane 0 and writes none.
+static SDValue lowerInt5VariableLane(SDValue Op, SelectionDAG &DAG,
+                                     const TPCSubtarget &ST) {
+  SDLoc DL(Op);
+  bool IsInsert = Op.getOpcode() == ISD::INSERT_VECTOR_ELT;
+  SDValue Vec = Op.getOperand(0);
+  SDValue Index =
+      DAG.getZExtOrTrunc(Op.getOperand(IsInsert ? 2 : 1), DL, MVT::i32);
+  auto Lane = [&](SDValue V, unsigned I) {
+    return DAG.getNode(ISD::EXTRACT_VECTOR_ELT, DL, MVT::i32, V,
+                       DAG.getVectorIdxConstant(I, DL));
+  };
+  auto IsLane = [&](unsigned I) {
+    return DAG.getSetCC(DL, MVT::i1, Index, DAG.getConstant(I, DL, MVT::i32),
+                        ISD::SETEQ);
+  };
+  if (!IsInsert) {
+    SDValue Res = Lane(Vec, 0);
+    for (unsigned I = 1; I < 5; ++I)
+      Res = DAG.getSelect(DL, MVT::i32, IsLane(I), Lane(Vec, I), Res);
+    return Res;
+  }
+  SDValue Value = Op.getOperand(1);
+  SDValue SetIndx = DAG.getTargetConstant(Intrinsic::tpc_set_indx, DL, MVT::i32);
+  SDValue Zero = DAG.getConstant(0, DL, MVT::i32);
+  SDValue False = DAG.getConstant(0, DL, MVT::i1);
+  if (ST.hasDimMaskR()) {
+    SDValue Mask = DAG.getNode(ISD::SHL, DL, MVT::i32,
+                               DAG.getConstant(1, DL, MVT::i32), Index);
+    return DAG.getNode(ISD::INTRINSIC_WO_CHAIN, DL, MVT::v5i32,
+                       {SetIndx, Vec, Mask, Value, Zero,
+                        DAG.getConstant(1, DL, MVT::i1), False});
+  }
+  for (unsigned I = 0; I < 5; ++I)
+    Vec = DAG.getNode(ISD::INTRINSIC_WO_CHAIN, DL, MVT::v5i32,
+                      {SetIndx, Vec, DAG.getConstant(1u << I, DL, MVT::i32),
+                       Value, Zero, IsLane(I), False});
+  return Vec;
+}
+
 SDValue TPCTargetLowering::lowerEXTRACT_VECTOR_ELT(SDValue Op,
                                                    SelectionDAG &DAG) const {
   SDLoc DL(Op);
@@ -10802,6 +10849,10 @@ SDValue TPCTargetLowering::lowerEXTRACT_VECTOR_ELT(SDValue Op,
 
   EVT VT = Vector.getValueType();
   assert(VT.isVector());
+  if (VT == MVT::v5i32)
+    return isa<ConstantSDNode>(Index)
+               ? Op
+               : lowerInt5VariableLane(Op, DAG, *Subtarget);
   if (VT.getVectorNumElements() != 2)
     return SDValue();
 
@@ -10830,6 +10881,10 @@ SDValue TPCTargetLowering::lowerINSERT_VECTOR_ELT(SDValue Op,
 
   EVT VT = Vector.getValueType();
   assert(VT.isVector());
+  if (VT == MVT::v5i32)
+    return isa<ConstantSDNode>(Index)
+               ? Op
+               : lowerInt5VariableLane(Op, DAG, *Subtarget);
   if (VT.getVectorNumElements() != 2)
     return SDValue();
   assert(VT.getVectorElementType().isScalarInteger());

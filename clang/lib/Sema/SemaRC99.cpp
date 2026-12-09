@@ -927,11 +927,19 @@ public:
     return true;
   }
 
-  bool checkInt5Access(const ArraySubscriptExpr *ASE, int &IndexVal) {
+  // With AllowVariable, an index that is not a constant is accepted (IndexVal
+  // is then -1): the backend selects the lane at run time, as Habana's
+  // compiler accepts `c[d]` for an int5 c.
+  bool checkInt5Access(const ArraySubscriptExpr *ASE, int &IndexVal,
+                       bool AllowVariable = false) {
     // Subscript must be an integer constant.
     const Expr *Index = ASE->getIdx();
     Expr::EvalResult EvalResult;
     bool Result = Index->EvaluateAsRValue(EvalResult, SemaRef.getASTContext());
+    if (!Result && AllowVariable) {
+      IndexVal = -1;
+      return true;
+    }
     if (!Result) {
       SemaRef.Diag(Index->getBeginLoc(), diag::err_non_constant_index)
         << Index->getSourceRange();
@@ -1247,8 +1255,10 @@ public:
         (void)VType;
         assert(isIndexType(LHSTy));
 
+        // With irf44, an access must name its dimension (below).
         int IndexVal;
-        checkInt5Access(ASE, IndexVal);
+        checkInt5Access(ASE, IndexVal,
+                        /*AllowVariable=*/!SemaRef.getLangOpts().LongIRF);
 
         // If support for irf44 is in effect, indexed access is allowed only in
         // certain contexts.

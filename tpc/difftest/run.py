@@ -92,6 +92,11 @@ KNOWN_PARITY = {
     # Scalar rotates and byte swaps: Habana's compiler and the baseline cannot
     # select them.
     ("clang/test/RC99/regression/bit-idioms.c", "gaudi2"): ("error", "ok"),
+    # An int5 written at a lane chosen at run time, c[dim] = x: Habana's
+    # compiler cannot select the insertelement (nor could the baseline, whose
+    # front end rejected the index).
+    **{("clang/test/RC99/CodeGen/int5-variable-index.c", arch): ("error", "ok")
+       for arch in ("gaudi", "gaudi2")},
 }
 METADATA = b".tpc_metadata"
 METADATA_VERSION = 20
