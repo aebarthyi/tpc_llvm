@@ -115,6 +115,10 @@ bool TPCLutCacheCounter::processLookupGen2Plus(const MachineInstr &MI) {
       errs() << "Warning: mixing generic and special lookup may cause LUT cache misses and/or LUT misbehaviour.\n";
       return false;
     }
+    // A function id the compiler keeps in a register (LOOKUP with an SRF
+    // operand) is not known here: do not count it.
+    if (!MI.getOperand(2).isImm() || !MI.getOperand(3).isImm())
+      return true;
     unsigned funcId    = MI.getOperand(2).getImm();
     unsigned lookupDt  = MI.getOperand(3).getImm() & 0x7;
     unsigned tableSize = FuncIdToTableSize[(funcId >> 7)];
@@ -139,6 +143,8 @@ bool TPCLutCacheCounter::processLookupGen2Plus(const MachineInstr &MI) {
 
 bool TPCLutCacheCounter::processLookupDali(const MachineInstr &MI) {
   if (TPCII::isLookup(MI.getDesc())) {
+    if (!MI.getOperand(2).isImm())
+      return true;
     unsigned funcId = MI.getOperand(2).getImm();
     unsigned tableSize = FuncIdToTableSize[(funcId >> 4)];
     if (!loadedFunctionsDali.insert(funcId).second) {
