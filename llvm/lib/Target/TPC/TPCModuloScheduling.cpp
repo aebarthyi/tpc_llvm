@@ -52,6 +52,7 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
+#include <optional>
 #include <string>
 
 #define DEBUG_TYPE "tpc-msched"
@@ -330,6 +331,24 @@ static bool isGuardOf(const MachineInstr &G, bool EnterIf,
          (isSame(First.Lo, B) && isSame(First.Hi, A));
 }
 
+/// Whether \p MO, the start or the bound of the loop \p Rest, is computed in
+/// the loop around Rest, so that its trip count may change from one iteration
+/// of that loop to the next.
+static bool computedAround(const MachineOperand &MO,
+                           const MachineBasicBlock &Rest,
+                           const MachineLoopInfo &MLI,
+                           const MachineRegisterInfo &MRI) {
+  const MachineLoop *In = MLI.getLoopFor(&Rest);
+  const MachineLoop *Outer = In ? In->getParentLoop() : nullptr;
+  if (!Outer || !MO.isReg() || !MO.getReg().isVirtual())
+    return false;
+  const MachineInstr *Def = MRI.getVRegDef(MO.getReg());
+  while (Def && Def->isCopy() && Def->getOperand(1).getReg().isVirtual())
+    Def = MRI.getVRegDef(Def->getOperand(1).getReg());
+  return Def && !movedImm(Def->getOperand(0).getReg(), MRI) &&
+         Outer->contains(Def->getParent());
+}
+
 /// The original loop Rest runs the iterations the pipelined loop leaves, or all
 /// of them when they are few, and is reached through these checks:
 ///
@@ -346,7 +365,8 @@ static bool isGuardOf(const MachineInstr &G, bool EnterIf,
 /// leaves it to the LOOP instruction. An inner loop that runs a few iterations
 /// otherwise spends more on the jumps than on them.
 static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII,
-                             MachineRegisterInfo &MRI) {
+                             MachineRegisterInfo &MRI,
+                             const MachineLoopInfo &MLI) {
   if (Rest.pred_size() != 2 || Rest.succ_size() != 2)
     return false;
   MachineBasicBlock *Pre = nullptr, *NewExit = nullptr;
@@ -421,9 +441,14 @@ static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII
     MachineInstr *G = P->succ_size() == 2 && P->isSuccessor(Exit)
                           ? branchCompare(*P, Entry, Exit, EnterIf, TII, MRI)
                           : nullptr;
-    if (G && isGuardOf(*G, EnterIf, *Left,
-                                         incoming(*Counter, Check)->getReg(),
-                                         MRI))
+    // The guard stays if the loop's start or bound is computed in the loop
+    // around it, which may then leave it nothing to do in some of its
+    // iterations: the guard leaves with one jump, the merged check with one
+    // to the LOOP of the original loop and the LOOP with another.
+    const MachineOperand &Init = *incoming(*Counter, Check);
+    if (G && isGuardOf(*G, EnterIf, *Left, Init.getReg(), MRI) &&
+        !computedAround(Init, Rest, MLI, MRI) &&
+        !computedAround(Left->getOperand(2), Rest, MLI, MRI))
       Guard = P;
     break;
   }
@@ -594,10 +619,18 @@ bool TPCModuloScheduleFinish::runOnMachineFunction(MachineFunction &MF) {
   MachineRegisterInfo &MRI = MF.getRegInfo();
   const auto *FI = MF.getInfo<TPCMachineFunctionInfo>();
   SmallVector<MachineBasicBlock *, 4> Checks;
+  // The loops as they are before the checks merge, which takes out only
+  // branches around loops.
+  std::optional<MachineDominatorTree> MDT0;
+  std::optional<MachineLoopInfo> MLI0;
   for (MachineBasicBlock &MBB : MF) {
     if (!FI->isPipelineRemainder(&MBB) || !MBB.isSuccessor(&MBB))
       continue;
-    if (mergeEntryChecks(MBB, *TII, MRI))
+    if (!MLI0) {
+      MDT0.emplace(MF);
+      MLI0.emplace(*MDT0);
+    }
+    if (mergeEntryChecks(MBB, *TII, MRI, *MLI0))
       Changed = true;
     for (MachineBasicBlock *Pre : MBB.predecessors())
       if (Pre != &MBB)

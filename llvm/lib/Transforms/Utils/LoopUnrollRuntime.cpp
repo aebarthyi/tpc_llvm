@@ -565,7 +565,8 @@ static Loop *CloneLoopBlocks(Loop *L, Value *NewIter,
 //
 // where the subtraction saturates, so that Start < Bound is exactly "at least
 // Count iterations". The epilogue's test is right for no iterations too, which
-// makes the original loop's own guard unnecessary.
+// makes the original loop's own guard unnecessary, but for a loop whose start
+// or end changes in the loop around it (see shareCounter).
 namespace {
 struct SharedCounter {
   Instruction *Next; // IV + Step
@@ -751,7 +752,16 @@ static void shareCounter(Loop *L, const SharedCounter &C, BasicBlock *PreHeader,
 
   // The original loop's guard goes if it only tests the same, and if all that
   // follows the loop on the way to the block it jumps to is merging values.
+  // It stays if the start or the end changes in the loop around: a loop over
+  // a share of the work, or over rows cut at the end, may then have nothing
+  // to do in some of its iterations, and the guard skips both loops with one
+  // jump. Without it, the setup of the unrolled loop, the values passed
+  // between the loops, a check and two LOOPs run for nothing.
   BasicBlock *Guard = PreHeader->getSinglePredecessor(), *Join = nullptr;
+  if (const Loop *Outer = L->getParentLoop();
+      Outer && (!Outer->isLoopInvariant(C.Start) ||
+                !Outer->isLoopInvariant(C.End)))
+    Guard = nullptr;
   if (auto *Br = Guard ? dyn_cast<CondBrInst>(Guard->getTerminator()) : nullptr;
       Br && LI->getLoopFor(Guard) == LI->getLoopFor(PreHeader)) {
     Join = Br->getSuccessor(Br->getSuccessor(0) == PreHeader);
