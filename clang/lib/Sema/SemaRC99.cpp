@@ -1388,6 +1388,10 @@ bool Sema::checkBeforeCodegen(Decl *D) {
         if ((FD->getStorageClass() != SC_Extern) &&
             FD->isThisDeclarationADefinition() &&
             !FD->getName().starts_with("__")) {
+          // TPC has no calls: every function is inlined, as in Habana's
+          // compiler. A `noinline` one would get no body (an inline function
+          // with external linkage and noinline is not emitted).
+          FD->dropAttr<NoInlineAttr>();
           FD->addAttr(AlwaysInlineAttr::CreateImplicit(Context));
           FD->setInlineSpecified(true);
         }
