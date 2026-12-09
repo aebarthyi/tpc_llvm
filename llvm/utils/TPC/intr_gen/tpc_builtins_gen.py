@@ -102,6 +102,8 @@ clang_type_codes = {
     "uint16_t": "Us",
     "int32_t": "i",
     "uint32_t": "Ui",
+    "long": "Li",
+    "ulong": "ULi",
     "int4_t": "c",
     "uint4_t": "Uc",
 

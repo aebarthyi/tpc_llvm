@@ -150,8 +150,10 @@ def int_tpc_ld_l          : TPCIntrin<[llvm_any_ty],
 def int_tpc_ld_g          : TPCIntrin<[llvm_any_ty],
                                       [tpc_global_ptr_ty, llvm_i32_ty, LLVMMatchType<0>, llvm_any_ty, llvm_i1_ty],
                                       [IntrReadMem, IntrWillReturn]>;
+// Operands: address, increment, switches, income, predicate (i1, or a vector
+// predicate for a vector result), polarity.
 def int_tpc_ld_g_inc      : TPCIntrin<[llvm_any_ty, llvm_any_ty],
-                                      [LLVMMatchType<1>, llvm_i32_ty, llvm_i32_ty, LLVMMatchType<0>, llvm_i1_ty, llvm_i1_ty],
+                                      [LLVMMatchType<1>, llvm_i32_ty, llvm_i32_ty, LLVMMatchType<0>, llvm_any_ty, llvm_i1_ty],
                                       [IntrReadMem, IntrWillReturn, IntrArgMemOnly]>;
 def int_tpc_ld_g_int5     : TPCIntrin<[llvm_v5i32_ty],
                                       [tpc_global_ptr_ty, llvm_i32_ty, llvm_i32_ty, llvm_v5i32_ty, llvm_i1_ty, llvm_i1_ty],

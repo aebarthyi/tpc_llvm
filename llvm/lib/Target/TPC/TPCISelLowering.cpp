@@ -2813,8 +2813,19 @@ static SDValue lowerLoadOInt5(LoadSDNode *LoadNode, const TPCTargetLowering &TL,
   return DAG.getMergeValues(Ops, DL);
 }
 
-static unsigned getOpcodeLD_G_INC(const SDNode *Node, bool Gen3) {
+// VectorPred: the load has a vector predicate (v_*_ld_g_inc_vb, gaudi2+).
+static unsigned getOpcodeLD_G_INC(const SDNode *Node, bool Gen3,
+                                  bool VectorPred = false) {
   EVT type = Node->getValueType(0);
+  if (type.isVector() && type.getVectorElementType() != MVT::i1 &&
+      type.getFixedSizeInBits() == 2048) {
+    // A vector register destination: v_*_ld_g_inc_b and _vb (a v2i32 is the
+    // register pair of s_*_x2_ld_g_inc).
+    assert((!Gen3 || !VectorPred) && "No vector predicate on greco");
+    if (Gen3)
+      return TPC::LD_G_INCvap;
+    return VectorPred ? TPC::LD_Gg4_INCvam : TPC::LD_Gg4_INCvap;
+  }
   if (Gen3) {
     return (type == MVT::i1) ? TPC::LD_G_INCpap
                              : TPC::LD_G_INCsap;
@@ -3612,7 +3623,8 @@ SDValue TPCTargetLowering::LowerINTRINSIC_W_CHAIN(SDValue Op,
     assert(Subtarget->getFeatureBits()[TPC::FeatureGen3Plus]);
     bool Gen3 = Subtarget->hasGrecoISA();
     applyGlobalIncSwitch(Sw, Ofs, Gen3);
-    unsigned Opcode = getOpcodeLD_G_INC(Op.getNode(), Gen3);
+    unsigned Opcode = getOpcodeLD_G_INC(Op.getNode(), Gen3,
+                                        Pred.getValueType().isVector());
     SDValue PolNode =
         DAG.getTargetConstant(PolVal, DL, Polarity.getValueType());
     SDValue SwNode = DAG.getTargetConstant(Sw, DL, Switches.getValueType());

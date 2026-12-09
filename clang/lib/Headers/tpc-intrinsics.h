@@ -703,6 +703,26 @@ uchar256 v_u8_add_vb(uchar256 a, uchar256 b, int switches, uchar256 income, bool
 uchar256 v_u8_add_b(uchar256 a, uchar256 b, int switches=0, uchar256 income={}, bool predicate=1, bool polarity=0);
 /// @}
 
+#if defined(__gaudi_plus__)
+/// @section sec2 Arithmetic
+/// @subsection subsec2_3a Carry of an add
+/// @brief The carry of a + b in each lane (0 or 1): an ADD that writes the
+/// carry, then an ADD with CARRY of zeros, as in Habana's compiler.
+///
+/// @param a           The first addend.
+/// @param b           The second addend.
+/// @param switches    Not used.
+/// @param income      Not used.
+/// @param predicate   Not used: Habana's compiler emits both adds without a
+///                    predicate whatever the predicate is.
+/// @param polarity    Not used.
+/// @return The carry out of each 32-bit lane of a + b.
+///
+/// @{
+uint64 v_u32_carry_gen_b(uint64 a, uint64 b, int switches=0, uint64 income={}, bool predicate=1, bool polarity=0);
+/// @}
+#endif
+
 /// @section sec11 IRF
 /// @subsection subsec11_6 Add
 /// @brief Represents scalar ADD instruction for integer operands in index registers.
@@ -4017,6 +4037,11 @@ minihalf s_h8_ld_g(__global void *addr, int switches=0, minihalf income={}, bool
 #endif
 int32_t s_i32_ld_g(__global void *addr, int switches=0, int32_t income={}, bool predicate=1, bool polarity=0);
 uint32_t s_u32_ld_g(__global void *addr, int switches=0, uint32_t income={}, bool predicate=1, bool polarity=0);
+#if defined(__gaudi2_plus__)
+// A long: two 32-bit loads, low word first; the switches are not used.
+long s_i64_ld_g(__global void *addr, int switches=0, long income={}, bool predicate=1, bool polarity=0);
+ulong s_u64_ld_g(__global void *addr, int switches=0, ulong income={}, bool predicate=1, bool polarity=0);
+#endif
 
 #if defined(__doron1__)
 int32_t_pair_t  s_i32_x2_ld_g(__global void *addr, int switches=0, int32_t_pair_t  income={}, bool predicate=1, bool polarity=0);
@@ -4169,6 +4194,12 @@ bool s_i1_ld_g_inc(__global bool **addr, int switches=0, bool income={}, bool pr
 int32_t_pair_t  s_i32_x2_ld_g_inc(__global int32_t **addr,  int switches=0, int32_t_pair_t  income={}, bool predicate=1, bool polarity=0);
 uint32_t_pair_t s_u32_x2_ld_g_inc(__global uint32_t **addr, int switches=0, uint32_t_pair_t income={}, bool predicate=1, bool polarity=0);
 #endif
+// A long: two 32-bit loads, low word first, each stepping addr by 4; the
+// switches are not used. The pointer type is Habana's.
+#if defined(__gaudi2_plus__)
+long s_i64_ld_g_inc(__global int32_t **addr, int switches=0, long income={}, bool predicate=1, bool polarity=0);
+ulong s_u64_ld_g_inc(__global int32_t **addr, int switches=0, ulong income={}, bool predicate=1, bool polarity=0);
+#endif
 /// @}
 
 
@@ -4259,6 +4290,56 @@ short128 v_i16_ld_g_inc_partial_vb(__global void **addr, int8_t size, int8_t off
 ushort128 v_u16_ld_g_inc_partial_vb(__global void **addr, int8_t size, int8_t offset, int switches, ushort128 income, bool128 predicate, bool polarity=0);
 char256 v_i8_ld_g_inc_partial_vb(__global void **addr, int8_t size, int8_t offset, int switches, char256 income, bool256 predicate, bool polarity=0);
 uchar256 v_u8_ld_g_inc_partial_vb(__global void **addr, int8_t size, int8_t offset, int switches, uchar256 income, bool256 predicate, bool polarity=0);
+#endif
+/// @}
+
+
+#if defined(__greco_plus__)
+/// @section sec7 Load
+/// @subsection subsec7_11a LD_G with INCREMENT switch to a vector
+/// @brief Represents LD_G instruction with INCREMENT switch and a vector
+/// destination. Loads a single scalar value from global memory, replicates it
+/// across the lanes of a vector register, and increments the input address.
+///
+/// @param addr        Address to read from (SRC1), incremented by the size of
+///                    an element unless a SW_INC_* switch gives the increment.
+/// @param switches    Instruction switches.
+/// @param income      This value is returned if the predicate is false.
+/// @param predicate   Predicate value for the instruction.
+/// @param polarity    True if polarity of the predicate is inverted.
+/// @return The loaded value.
+///
+/// @switches Allowed switches are:
+///     \li SW_INC_1, SW_INC_2, SW_INC_4, SW_INC_8 - Increment of \p addr.
+///     \li SW_L0CS - Loaded data won't be written in data-cache.
+///
+#endif
+/// @{
+#if defined(__greco_plus__)
+float64 v_f32_ld_g_inc_b(__global void **addr, int switches=0, float64 income={}, bool predicate=1, bool polarity=0);
+bfloat128 v_bf16_ld_g_inc_b(__global void **addr, int switches=0, bfloat128 income={}, bool predicate=1, bool polarity=0);
+half128 v_f16_ld_g_inc_b(__global void **addr, int switches=0, half128 income={}, bool predicate=1, bool polarity=0);
+int64 v_i32_ld_g_inc_b(__global void **addr, int switches=0, int64 income={}, bool predicate=1, bool polarity=0);
+uint64 v_u32_ld_g_inc_b(__global void **addr, int switches=0, uint64 income={}, bool predicate=1, bool polarity=0);
+short128 v_i16_ld_g_inc_b(__global void **addr, int switches=0, short128 income={}, bool predicate=1, bool polarity=0);
+ushort128 v_u16_ld_g_inc_b(__global void **addr, int switches=0, ushort128 income={}, bool predicate=1, bool polarity=0);
+char256 v_i8_ld_g_inc_b(__global void **addr, int switches=0, char256 income={}, bool predicate=1, bool polarity=0);
+uchar256 v_u8_ld_g_inc_b(__global void **addr, int switches=0, uchar256 income={}, bool predicate=1, bool polarity=0);
+#endif
+#if defined(__gaudi2_plus__)
+minifloat256 v_f8_ld_g_inc_b(__global void **addr, int switches=0, minifloat256 income={}, bool predicate=1, bool polarity=0);
+minihalf256 v_h8_ld_g_inc_b(__global void **addr, int switches=0, minihalf256 income={}, bool predicate=1, bool polarity=0);
+float64 v_f32_ld_g_inc_vb(__global void **addr, int switches, float64 income, bool64 predicate, bool polarity=0);
+bfloat128 v_bf16_ld_g_inc_vb(__global void **addr, int switches, bfloat128 income, bool128 predicate, bool polarity=0);
+half128 v_f16_ld_g_inc_vb(__global void **addr, int switches, half128 income, bool128 predicate, bool polarity=0);
+minifloat256 v_f8_ld_g_inc_vb(__global void **addr, int switches, minifloat256 income, bool256 predicate, bool polarity=0);
+minihalf256 v_h8_ld_g_inc_vb(__global void **addr, int switches, minihalf256 income, bool256 predicate, bool polarity=0);
+int64 v_i32_ld_g_inc_vb(__global void **addr, int switches, int64 income, bool64 predicate, bool polarity=0);
+uint64 v_u32_ld_g_inc_vb(__global void **addr, int switches, uint64 income, bool64 predicate, bool polarity=0);
+short128 v_i16_ld_g_inc_vb(__global void **addr, int switches, short128 income, bool128 predicate, bool polarity=0);
+ushort128 v_u16_ld_g_inc_vb(__global void **addr, int switches, ushort128 income, bool128 predicate, bool polarity=0);
+char256 v_i8_ld_g_inc_vb(__global void **addr, int switches, char256 income, bool256 predicate, bool polarity=0);
+uchar256 v_u8_ld_g_inc_vb(__global void **addr, int switches, uchar256 income, bool256 predicate, bool polarity=0);
 #endif
 /// @}
 
@@ -4388,6 +4469,10 @@ minihalf256 v_h8_ld_tnsr_direct_vb(uint32_t addr1, uint32_t addr2, int switches,
 /// @param tensor      Tensor number.
 /// @param size        Size in elements minus 1.
 /// @param offset      Offset in elements.
+/// @param mod         For the *_mod_* functions, in place of size and offset:
+///                    the value of the partial register (LD_PARTIAL_REG),
+///                    offset << 8 | size, as v_*_ld_tnsr_partial_* move it;
+///                    it need not be a constant.
 /// @param switches    Instruction switches.
 /// @param income      This value is returned if the predicate is false.
 /// @param predicate   Predicate value for the instruction.
@@ -4410,33 +4495,57 @@ minihalf256 v_h8_ld_tnsr_direct_vb(uint32_t addr1, uint32_t addr2, int switches,
 /// @{
 #if defined(__gaudi_plus__)
 float64 v_f32_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, float64 income={}, bool predicate=1, bool polarity=0);
+float64 v_f32_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, float64 income={}, bool predicate=1, bool polarity=0);
 bfloat128 v_bf16_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, bfloat128 income={}, bool predicate=1, bool polarity=0);
+bfloat128 v_bf16_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, bfloat128 income={}, bool predicate=1, bool polarity=0);
 int64 v_i32_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, int64 income={}, bool predicate=1, bool polarity=0);
+int64 v_i32_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, int64 income={}, bool predicate=1, bool polarity=0);
 uint64 v_u32_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, uint64 income={}, bool predicate=1, bool polarity=0);
+uint64 v_u32_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, uint64 income={}, bool predicate=1, bool polarity=0);
 short128 v_i16_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, short128 income={}, bool predicate=1, bool polarity=0);
+short128 v_i16_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, short128 income={}, bool predicate=1, bool polarity=0);
 ushort128 v_u16_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, ushort128 income={}, bool predicate=1, bool polarity=0);
+ushort128 v_u16_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, ushort128 income={}, bool predicate=1, bool polarity=0);
 char256 v_i8_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, char256 income={}, bool predicate=1, bool polarity=0);
+char256 v_i8_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, char256 income={}, bool predicate=1, bool polarity=0);
 uchar256 v_u8_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, uchar256 income={}, bool predicate=1, bool polarity=0);
+uchar256 v_u8_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, uchar256 income={}, bool predicate=1, bool polarity=0);
 bool256 v_i1_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, bool256 income={}, bool predicate=1, bool polarity=0);
+bool256 v_i1_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, bool256 income={}, bool predicate=1, bool polarity=0);
 float64 v_f32_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, float64 income, bool64 predicate, bool polarity=0);
+float64 v_f32_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, float64 income, bool64 predicate, bool polarity=0);
 bfloat128 v_bf16_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, bfloat128 income, bool128 predicate, bool polarity=0);
+bfloat128 v_bf16_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, bfloat128 income, bool128 predicate, bool polarity=0);
 int64 v_i32_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, int64 income, bool64 predicate, bool polarity=0);
+int64 v_i32_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, int64 income, bool64 predicate, bool polarity=0);
 uint64 v_u32_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, uint64 income, bool64 predicate, bool polarity=0);
+uint64 v_u32_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, uint64 income, bool64 predicate, bool polarity=0);
 short128 v_i16_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, short128 income, bool128 predicate, bool polarity=0);
+short128 v_i16_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, short128 income, bool128 predicate, bool polarity=0);
 ushort128 v_u16_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, ushort128 income, bool128 predicate, bool polarity=0);
+ushort128 v_u16_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, ushort128 income, bool128 predicate, bool polarity=0);
 char256 v_i8_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, char256 income, bool256 predicate, bool polarity=0);
+char256 v_i8_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, char256 income, bool256 predicate, bool polarity=0);
 uchar256 v_u8_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, uchar256 income, bool256 predicate, bool polarity=0);
+uchar256 v_u8_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, uchar256 income, bool256 predicate, bool polarity=0);
 bool256 v_i1_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, bool256 income, bool256 predicate, bool polarity=0);
+bool256 v_i1_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, bool256 income, bool256 predicate, bool polarity=0);
 #endif
 #if defined(__gaudib__) || defined(__greco_plus__)
 half128 v_f16_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, half128 income={}, bool predicate=1, bool polarity=0);
+half128 v_f16_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, half128 income={}, bool predicate=1, bool polarity=0);
 half128 v_f16_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, half128 income, bool128 predicate, bool polarity=0);
+half128 v_f16_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, half128 income, bool128 predicate, bool polarity=0);
 #endif
 #if defined(__gaudi2_plus__)
 minifloat256 v_f8_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, minifloat256 income={}, bool predicate=1, bool polarity=0);
+minifloat256 v_f8_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, minifloat256 income={}, bool predicate=1, bool polarity=0);
 minifloat256 v_f8_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, minifloat256 income, bool256 predicate, bool polarity=0);
+minifloat256 v_f8_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, minifloat256 income, bool256 predicate, bool polarity=0);
 minihalf256 v_h8_ld_tnsr_partial_b(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches=0, minihalf256 income={}, bool predicate=1, bool polarity=0);
+minihalf256 v_h8_ld_tnsr_partial_mod_b(int5 ndx, int8_t tensor, int mod, int switches=0, minihalf256 income={}, bool predicate=1, bool polarity=0);
 minihalf256 v_h8_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t offset, int switches, minihalf256 income, bool256 predicate, bool polarity=0);
+minihalf256 v_h8_ld_tnsr_partial_mod_vb(int5 ndx, int8_t tensor, int mod, int switches, minihalf256 income, bool256 predicate, bool polarity=0);
 #endif
 /// @}
 
@@ -4450,6 +4559,10 @@ minihalf256 v_h8_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t
 /// @param addr2       Tensor load address high (SRC2).
 /// @param size        Size in elements minus 1.
 /// @param offset      Offset in elements.
+/// @param mod         For the *_mod_* functions, in place of size and offset:
+///                    the value of the partial register (LD_PARTIAL_REG),
+///                    size << 8 | offset, as the direct partial forms move
+///                    it; it need not be a constant.
 /// @param switches    Instruction switches.
 /// @param income      This value is returned if the predicate is false.
 /// @param predicate   Predicate value for the instruction.
@@ -4470,29 +4583,53 @@ minihalf256 v_h8_ld_tnsr_partial_vb(int5 ndx, int8_t tensor, int8_t size, int8_t
 /// @{
 #if defined(__gaudi2_plus__)
 float64 v_f32_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, float64 income={}, bool predicate=1, bool polarity=0);
+float64 v_f32_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, float64 income={}, bool predicate=1, bool polarity=0);
 bfloat128 v_bf16_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, bfloat128 income={}, bool predicate=1, bool polarity=0);
+bfloat128 v_bf16_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, bfloat128 income={}, bool predicate=1, bool polarity=0);
 int64 v_i32_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, int64 income={}, bool predicate=1, bool polarity=0);
+int64 v_i32_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, int64 income={}, bool predicate=1, bool polarity=0);
 uint64 v_u32_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, uint64 income={}, bool predicate=1, bool polarity=0);
+uint64 v_u32_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, uint64 income={}, bool predicate=1, bool polarity=0);
 short128 v_i16_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, short128 income={}, bool predicate=1, bool polarity=0);
+short128 v_i16_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, short128 income={}, bool predicate=1, bool polarity=0);
 ushort128 v_u16_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, ushort128 income={}, bool predicate=1, bool polarity=0);
+ushort128 v_u16_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, ushort128 income={}, bool predicate=1, bool polarity=0);
 char256 v_i8_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, char256 income={}, bool predicate=1, bool polarity=0);
+char256 v_i8_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, char256 income={}, bool predicate=1, bool polarity=0);
 uchar256 v_u8_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, uchar256 income={}, bool predicate=1, bool polarity=0);
+uchar256 v_u8_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, uchar256 income={}, bool predicate=1, bool polarity=0);
 bool256 v_i1_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, bool256 income={}, bool predicate=1, bool polarity=0);
+bool256 v_i1_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, bool256 income={}, bool predicate=1, bool polarity=0);
 half128 v_f16_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, half128 income={}, bool predicate=1, bool polarity=0);
+half128 v_f16_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, half128 income={}, bool predicate=1, bool polarity=0);
 minifloat256 v_f8_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, minifloat256 income={}, bool predicate=1, bool polarity=0);
+minifloat256 v_f8_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, minifloat256 income={}, bool predicate=1, bool polarity=0);
 minihalf256 v_h8_ld_tnsr_partial_direct_b(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches=0, minihalf256 income={}, bool predicate=1, bool polarity=0);
+minihalf256 v_h8_ld_tnsr_partial_direct_mod_b(uint32_t addr1, uint32_t addr2, int mod, int switches=0, minihalf256 income={}, bool predicate=1, bool polarity=0);
 float64 v_f32_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, float64 income, bool64 predicate, bool polarity=0);
+float64 v_f32_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, float64 income, bool64 predicate, bool polarity=0);
 bfloat128 v_bf16_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, bfloat128 income, bool128 predicate, bool polarity=0);
+bfloat128 v_bf16_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, bfloat128 income, bool128 predicate, bool polarity=0);
 int64 v_i32_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, int64 income, bool64 predicate, bool polarity=0);
+int64 v_i32_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, int64 income, bool64 predicate, bool polarity=0);
 uint64 v_u32_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, uint64 income, bool64 predicate, bool polarity=0);
+uint64 v_u32_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, uint64 income, bool64 predicate, bool polarity=0);
 short128 v_i16_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, short128 income, bool128 predicate, bool polarity=0);
+short128 v_i16_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, short128 income, bool128 predicate, bool polarity=0);
 ushort128 v_u16_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, ushort128 income, bool128 predicate, bool polarity=0);
+ushort128 v_u16_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, ushort128 income, bool128 predicate, bool polarity=0);
 char256 v_i8_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, char256 income, bool256 predicate, bool polarity=0);
+char256 v_i8_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, char256 income, bool256 predicate, bool polarity=0);
 uchar256 v_u8_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, uchar256 income, bool256 predicate, bool polarity=0);
+uchar256 v_u8_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, uchar256 income, bool256 predicate, bool polarity=0);
 bool256 v_i1_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, bool256 income, bool256 predicate, bool polarity=0);
+bool256 v_i1_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, bool256 income, bool256 predicate, bool polarity=0);
 half128 v_f16_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, half128 income, bool128 predicate, bool polarity=0);
+half128 v_f16_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, half128 income, bool128 predicate, bool polarity=0);
 minifloat256 v_f8_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, minifloat256 income, bool256 predicate, bool polarity=0);
+minifloat256 v_f8_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, minifloat256 income, bool256 predicate, bool polarity=0);
 minihalf256 v_h8_ld_tnsr_partial_direct_vb(uint32_t addr1, uint32_t addr2, int8_t size, int8_t offset, int switches, minihalf256 income, bool128 predicate, bool polarity=0);
+minihalf256 v_h8_ld_tnsr_partial_direct_mod_vb(uint32_t addr1, uint32_t addr2, int mod, int switches, minihalf256 income, bool256 predicate, bool polarity=0);
 #endif
 /// @}
 
@@ -5342,6 +5479,14 @@ ushort256 v_u16_lookup_2c(ushort128 a, int fid, int switches, ushort256 income, 
 #endif
 #if defined(__greco_plus__)
 half256 v_f16_lookup_2c(ushort128 a, int fid, int switches, half256 income, bool predicate=1, bool polarity=0);
+// 8-bit lookups: BV8_0 then BV8_1 into the same register pair, whatever
+// data type the switches give, as in Habana's compiler.
+char512 v_i8_lookup_2c(uchar256 a, int fid, int switches, char512 income, bool predicate=1, bool polarity=0);
+uchar512 v_u8_lookup_2c(uchar256 a, int fid, int switches, uchar512 income, bool predicate=1, bool polarity=0);
+#endif
+#if defined(__gaudi2_plus__)
+minifloat512 v_f8_lookup_2c(uchar256 a, int fid, int switches, minifloat512 income, bool predicate=1, bool polarity=0);
+minihalf512 v_h8_lookup_2c(uchar256 a, int fid, int switches, minihalf512 income, bool predicate=1, bool polarity=0);
 #endif
 /// @}
 
@@ -9187,6 +9332,11 @@ void  s_u32_x2_st_g(__global void *addr, uint32_t_pair_t value, int switches=0, 
 #endif
 void s_i32_st_g(__global void *addr, int32_t value, int switches=0, bool predicate=1, bool polarity=0);
 void s_u32_st_g(__global void *addr, uint32_t value, int switches=0, bool predicate=1, bool polarity=0);
+#if defined(__gaudi2_plus__)
+// A long: two 32-bit stores, low word first; the switches are not used.
+void s_i64_st_g(__global void *addr, long value, int switches=0, bool predicate=1, bool polarity=0);
+void s_u64_st_g(__global void *addr, ulong value, int switches=0, bool predicate=1, bool polarity=0);
+#endif
 void s_i16_st_g(__global void *addr, int16_t value, int switches=0, bool predicate=1, bool polarity=0);
 void s_u16_st_g(__global void *addr, uint16_t value, int switches=0, bool predicate=1, bool polarity=0);
 void s_i8_st_g(__global void *addr, int8_t value, int switches=0, bool predicate=1, bool polarity=0);
@@ -9235,6 +9385,10 @@ void s_u16_st_g_inc(__global uint16_t **addr, uint16_t value, int switches=0, bo
 void s_i8_st_g_inc(__global int8_t **addr, int8_t value, int switches=0, bool predicate=1, bool polarity=0);
 void s_u8_st_g_inc(__global uint8_t **addr, uint8_t value, int switches=0, bool predicate=1, bool polarity=0);
 void s_i1_st_g_inc(__global bool **addr, bool value, int switches=0, bool predicate=1, bool polarity=0);
+// A long: two 32-bit stores, low word first, each stepping addr by 4; the
+// switches are not used. The pointer type is Habana's.
+void s_i64_st_g_inc(__global int32_t **addr, long value, int switches=0, bool predicate=1, bool polarity=0);
+void s_u64_st_g_inc(__global int32_t **addr, ulong value, int switches=0, bool predicate=1, bool polarity=0);
 #endif
 
 #if defined(__doron1__)

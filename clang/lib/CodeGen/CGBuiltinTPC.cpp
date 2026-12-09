@@ -797,11 +797,14 @@ static Value *emit_SET_INDX(CodeGenFunction *CGF, unsigned BuiltinID,
 }
 
 
+// With IsMod (v_*_ld_tnsr_partial_mod_*), argument 2 is the value of the
+// partial register (size and offset in one value), which need not be a
+// constant, in place of the two arguments size and offset.
 static Value* emit_LD_TNSR(CodeGenFunction *CGF, unsigned BuiltinID,
                            const CallExpr *E, ReturnValueSlot ReturnValue,
                            llvm::Triple::ArchType Arch,
                            unsigned Switch, unsigned Mask,
-                           unsigned IID, bool IsPartial) {
+                           unsigned IID, bool IsPartial, bool IsMod = false) {
   unsigned NumArgs = E->getNumArgs();
   const unsigned IndexOpNum = 0;
   const unsigned TensorOpNum = 1;
@@ -834,7 +837,10 @@ static Value* emit_LD_TNSR(CodeGenFunction *CGF, unsigned BuiltinID,
   Args.push_back(CGF->EmitScalarExpr(E->getArg(IndexOpNum)));
   Args.push_back(CGF->EmitScalarExpr(E->getArg(TensorOpNum)));
 
-  if (IsPartial) {
+  if (IsMod) {
+    Args.push_back(CGF->Builder.CreateZExtOrTrunc(
+        CGF->EmitScalarExpr(E->getArg(OffsetOpNum)), CGF->Int32Ty));
+  } else if (IsPartial) {
     Value *Size = CGF->EmitScalarExpr(E->getArg(OffsetOpNum));
     Value *Offset = CGF->EmitScalarExpr(E->getArg(SizeOpNum));
     Size = CGF->Builder.CreateZExt(Size, CGF->Int32Ty);
@@ -872,16 +878,18 @@ static Value* emit_LD_TNSR(CodeGenFunction *CGF, unsigned BuiltinID,
 }
 
 
+// IsMod as for emit_LD_TNSR: argument 2 is the size and offset in one value.
 static Value *emit_LD_TNSR_DIRECT(CodeGenFunction *CGF, unsigned BuiltinID,
                                   const CallExpr *E, ReturnValueSlot ReturnValue,
                                   llvm::Triple::ArchType Arch,
                                   unsigned Switch, unsigned Mask,
-                                  unsigned IID, bool IsPartial) {
+                                  unsigned IID, bool IsPartial,
+                                  bool IsMod = false) {
   const unsigned NumArgs = E->getNumArgs();
 
   const unsigned SizeOpNum      = IsPartial ? 2 : 0;
   const unsigned OffsetOpNum    = IsPartial ? 3 : 0;
-  const unsigned SwitchesOpNum  = IsPartial ? 4 : 2;
+  const unsigned SwitchesOpNum  = IsMod ? 3 : IsPartial ? 4 : 2;
   const unsigned IncomeOpNum    = NumArgs - 3;
   const unsigned PredicateOpNum = NumArgs - 2;
   const unsigned PolarityOpNum  = NumArgs - 1;
@@ -910,7 +918,10 @@ static Value *emit_LD_TNSR_DIRECT(CodeGenFunction *CGF, unsigned BuiltinID,
   Args.push_back(CGF->EmitScalarExpr(E->getArg(0))); // Src1
   Args.push_back(CGF->EmitScalarExpr(E->getArg(1))); // Src2
 
-  if (IsPartial) {
+  if (IsMod) {
+    Args.push_back(CGF->Builder.CreateZExtOrTrunc(
+        CGF->EmitScalarExpr(E->getArg(SizeOpNum)), CGF->Int32Ty));
+  } else if (IsPartial) {
     Value *Size   = CGF->EmitScalarExpr(E->getArg(OffsetOpNum));
     Value *Offset = CGF->EmitScalarExpr(E->getArg(SizeOpNum));
     Size   = CGF->Builder.CreateZExt(Size, CGF->Int32Ty);
@@ -2632,13 +2643,15 @@ static Value *emit_LD_G_INC(CodeGenFunction *CGF, unsigned BuiltinID,
 
   Value *Switches = llvm::ConstantInt::get(CGF->Int32Ty, SwitchVal);
   Value *IncValue = ConstantInt::get(CGF->Int32Ty, IncVal);
-  Value *Pred = CGF->EvaluateExprAsBool(E->getArg(PredOpNum));
+  // A vector load (v_*_ld_g_inc_vb) may take a vector predicate.
+  Value *Pred = emitPredicate(CGF, E->getArg(PredOpNum));
   Value *Polarity = CGF->EvaluateExprAsBool(E->getArg(PolarityOpNum));
 
   Function *Callee = BuiltinID != TPC::BIi_i32_ld_g_inc ?
       CGF->CGM.getIntrinsic(Intrinsic::tpc_ld_g_inc,
                             { Income->getType(),
-                              CGF->ConvertType(QualType(PointeeTy, 0)) }) :
+                              CGF->ConvertType(QualType(PointeeTy, 0)),
+                              Pred->getType() }) :
       CGF->CGM.getIntrinsic(Intrinsic::tpc_ld_g_int5_inc);
   Value *Result = BuiltinID != TPC::BIi_i32_ld_g_inc ?
       CGF->Builder.CreateCall(Callee, { Addr0.emitRawPointer(*CGF), IncValue, Switches, Income, Pred, Polarity }):
@@ -2663,6 +2676,130 @@ static Value *emit_LD_G_INC(CodeGenFunction *CGF, unsigned BuiltinID,
   }
 }
 
+
+// long s_i64_ld_g(__global void *addr, int switches, long income, bool predicate, bool polarity);
+// long s_i64_ld_g_inc(__global int **addr, int switches, long income, bool predicate, bool polarity);
+// void s_i64_st_g(__global void *addr, long value, int switches, bool predicate, bool polarity);
+// void s_i64_st_g_inc(__global int **addr, long value, int switches, bool predicate, bool polarity);
+// and the u64 forms.
+//
+// Two 32-bit accesses, low word first, as Habana's compiler emits them on
+// gaudi2: the first steps the address by 4; an _inc form steps it by 4 again
+// and stores it back. The switches are not used.
+static Value *emit_LD_ST_G_64(CodeGenFunction *CGF, unsigned BuiltinID,
+                              const CallExpr *E) {
+  bool IsStore = false, IsInc = false;
+  switch (BuiltinID) {
+  case TPC::BIs_i64_ld_g:
+  case TPC::BIs_u64_ld_g:
+    break;
+  case TPC::BIs_i64_ld_g_inc:
+  case TPC::BIs_u64_ld_g_inc:
+    IsInc = true;
+    break;
+  case TPC::BIs_i64_st_g:
+  case TPC::BIs_u64_st_g:
+    IsStore = true;
+    break;
+  case TPC::BIs_i64_st_g_inc:
+  case TPC::BIs_u64_st_g_inc:
+    IsStore = IsInc = true;
+    break;
+  default:
+    llvm_unreachable("Unexpected 64-bit global access");
+  }
+
+  CGBuilderTy &B = CGF->Builder;
+  const unsigned NumArgs = E->getNumArgs();
+  llvm::Type *I32 = CGF->Int32Ty;
+  llvm::Type *I64 = CGF->Int64Ty;
+
+  // The address, and for the _inc forms where it is kept.
+  Address PtrVar = Address::invalid();
+  Value *Ptr;
+  if (IsInc) {
+    PtrVar = CGF->EmitPointerWithAlignment(E->getArg(0));
+    Ptr = B.CreateLoad(PtrVar);
+  } else {
+    Ptr = CGF->EmitScalarExpr(E->getArg(0));
+  }
+  llvm::Type *PtrTy = Ptr->getType();
+
+  Value *Pred = CGF->EvaluateExprAsBool(E->getArg(NumArgs - 2));
+  Value *Polarity = CGF->EvaluateExprAsBool(E->getArg(NumArgs - 1));
+  Value *Four = B.getInt32(4);
+
+  if (IsStore) {
+    Value *Val = B.CreateZExtOrTrunc(CGF->EmitScalarExpr(E->getArg(1)), I64);
+    Value *Lo = B.CreateTrunc(Val, I32);
+    Value *Hi = B.CreateTrunc(B.CreateLShr(Val, 32), I32);
+    Function *StInc =
+        CGF->CGM.getIntrinsic(Intrinsic::tpc_st_g_inc, {PtrTy, I32});
+    Value *Zero = B.getInt32(0);
+    Ptr = B.CreateCall(StInc, {Ptr, Lo, Four, Zero, Pred, Polarity});
+    if (IsInc) {
+      Ptr = B.CreateCall(StInc, {Ptr, Hi, Four, Zero, Pred, Polarity});
+      B.CreateStore(Ptr, PtrVar);
+    } else {
+      Function *St = CGF->CGM.getIntrinsic(Intrinsic::tpc_st_g, {I32});
+      B.CreateCall(St, {Ptr, Hi, Zero, Pred, Polarity});
+    }
+    return UndefValue::get(CGF->VoidTy);
+  }
+
+  Value *Income = B.CreateZExtOrTrunc(emitOperand(CGF, E->getArg(2)), I64);
+  Value *LoIncome = B.CreateTrunc(Income, I32);
+  Value *HiIncome = B.CreateTrunc(B.CreateLShr(Income, 32), I32);
+  Value *IncSw = B.getInt32(TPCII::SW_INC_4);
+  Function *LdInc = CGF->CGM.getIntrinsic(Intrinsic::tpc_ld_g_inc,
+                                          {I32, PtrTy, Pred->getType()});
+  Value *Res = B.CreateCall(LdInc, {Ptr, Four, IncSw, LoIncome, Pred, Polarity});
+  Value *Lo = B.CreateExtractValue(Res, {0});
+  Ptr = B.CreateExtractValue(Res, {1});
+  Value *Hi;
+  if (IsInc) {
+    Res = B.CreateCall(LdInc, {Ptr, Four, IncSw, HiIncome, Pred, Polarity});
+    Hi = B.CreateExtractValue(Res, {0});
+    B.CreateStore(B.CreateExtractValue(Res, {1}), PtrVar);
+  } else {
+    Function *Ld =
+        CGF->CGM.getIntrinsic(Intrinsic::tpc_ld_g, {I32, Pred->getType()});
+    Hi = B.CreateCall(Ld, {Ptr, B.getInt32(0), HiIncome, Pred, Polarity});
+  }
+  Value *Result = B.CreateOr(B.CreateShl(B.CreateZExt(Hi, I64), 32),
+                             B.CreateZExt(Lo, I64));
+  return B.CreateZExtOrTrunc(Result, CGF->ConvertType(E->getType()));
+}
+
+
+// uint64 v_u32_carry_gen_b(uint64 a, uint64 b, int switches, uint64 income,
+//                          bool predicate, bool polarity);
+//
+// The carry of a + b in each lane: an ADD that writes the carry, then an ADD
+// with CARRY of zeros (0 + 0 + carry), kept together as one tpc_carry_pair.
+// Habana's compiler emits these two adds without a predicate and ignores the
+// switches, income, predicate and polarity; so does this.
+static Value *emit_CARRY_GEN(CodeGenFunction *CGF, const CallExpr *E) {
+  CGBuilderTy &B = CGF->Builder;
+  Value *A = CGF->EmitScalarExpr(E->getArg(0));
+  Value *C = CGF->EmitScalarExpr(E->getArg(1));
+  // The other arguments are not used, but they are evaluated.
+  for (unsigned I = 2, N = E->getNumArgs(); I < N; ++I)
+    CGF->EmitIgnoredExpr(E->getArg(I));
+  llvm::Type *Ty = A->getType();
+  llvm::Type *I1 = B.getInt1Ty();
+  Value *Zero = Constant::getNullValue(Ty);
+  Value *Undef = UndefValue::get(Ty);
+  Value *U32 = B.getInt8(TPCII::OpType::UINT32);
+  Function *Pair = CGF->CGM.getIntrinsic(Intrinsic::tpc_carry_pair,
+                                         {Ty, Ty, Ty, Ty, I1, Ty, Ty, I1});
+  Value *Args[] = {B.getInt32(0),
+                   A, C, U32, B.getInt32(0), Undef, B.getTrue(), B.getFalse(),
+                   Zero, Zero, U32, B.getInt32(TPCII::SW_CARRY), Undef,
+                   B.getTrue(), B.getFalse()};
+  Value *Call = B.CreateCall(Pair, Args, "carry.gen");
+  return B.CreateExtractValue(Call, {1});
+}
 
 // float64 v_f32_lookup_c0(uint64 a, int fid, int switches, float64 income, bool predicate, bool polarity);
 //
@@ -2730,6 +2867,10 @@ static Value *emit_LOOKUP(CodeGenFunction *CGF, unsigned BuiltinID,
   case TPC::BIv_u16_lookup_2c:
   case TPC::BIv_bf16_lookup_2c:
   case TPC::BIv_f16_lookup_2c:
+  case TPC::BIv_i8_lookup_2c:
+  case TPC::BIv_u8_lookup_2c:
+  case TPC::BIv_f8_lookup_2c:
+  case TPC::BIv_h8_lookup_2c:
     IID = Intrinsic::tpc_lookup_2c;
     break;
   default:
@@ -6737,7 +6878,42 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIs_u8_ld_g_inc:
   case TPC::BIs_i1_ld_g_inc:
   case TPC::BIi_i32_ld_g_inc:
+  case TPC::BIv_f32_ld_g_inc_b:
+  case TPC::BIv_bf16_ld_g_inc_b:
+  case TPC::BIv_f16_ld_g_inc_b:
+  case TPC::BIv_f8_ld_g_inc_b:
+  case TPC::BIv_h8_ld_g_inc_b:
+  case TPC::BIv_i32_ld_g_inc_b:
+  case TPC::BIv_u32_ld_g_inc_b:
+  case TPC::BIv_i16_ld_g_inc_b:
+  case TPC::BIv_u16_ld_g_inc_b:
+  case TPC::BIv_i8_ld_g_inc_b:
+  case TPC::BIv_u8_ld_g_inc_b:
+  case TPC::BIv_f32_ld_g_inc_vb:
+  case TPC::BIv_bf16_ld_g_inc_vb:
+  case TPC::BIv_f16_ld_g_inc_vb:
+  case TPC::BIv_f8_ld_g_inc_vb:
+  case TPC::BIv_h8_ld_g_inc_vb:
+  case TPC::BIv_i32_ld_g_inc_vb:
+  case TPC::BIv_u32_ld_g_inc_vb:
+  case TPC::BIv_i16_ld_g_inc_vb:
+  case TPC::BIv_u16_ld_g_inc_vb:
+  case TPC::BIv_i8_ld_g_inc_vb:
+  case TPC::BIv_u8_ld_g_inc_vb:
     return emit_LD_G_INC(CGF, BuiltinID, E, ReturnValue, Arch);
+
+  case TPC::BIs_i64_ld_g:
+  case TPC::BIs_u64_ld_g:
+  case TPC::BIs_i64_ld_g_inc:
+  case TPC::BIs_u64_ld_g_inc:
+  case TPC::BIs_i64_st_g:
+  case TPC::BIs_u64_st_g:
+  case TPC::BIs_i64_st_g_inc:
+  case TPC::BIs_u64_st_g_inc:
+    return emit_LD_ST_G_64(CGF, BuiltinID, E);
+
+  case TPC::BIv_u32_carry_gen_b:
+    return emit_CARRY_GEN(CGF, E);
 
   case TPC::BIv_f32_lookup:
   case TPC::BIv_bf16_lookup:
@@ -6775,6 +6951,10 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_u16_lookup_2c:
   case TPC::BIv_bf16_lookup_2c:
   case TPC::BIv_f16_lookup_2c:
+  case TPC::BIv_i8_lookup_2c:
+  case TPC::BIv_u8_lookup_2c:
+  case TPC::BIv_f8_lookup_2c:
+  case TPC::BIv_h8_lookup_2c:
     return emit_LOOKUP(CGF, BuiltinID, E, ReturnValue, Arch);
 
   case TPC::BIv_i8_msac_b:
@@ -6921,6 +7101,33 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_i1_ld_tnsr_partial_vb:
     return emit_LD_TNSR(CGF, BuiltinID, E, ReturnValue, Arch, 0, 0,
                         Intrinsic::tpc_ld_tnsr_partial, true);
+
+  case TPC::BIv_f32_ld_tnsr_partial_mod_b:
+  case TPC::BIv_bf16_ld_tnsr_partial_mod_b:
+  case TPC::BIv_f16_ld_tnsr_partial_mod_b:
+  case TPC::BIv_f8_ld_tnsr_partial_mod_b:
+  case TPC::BIv_h8_ld_tnsr_partial_mod_b:
+  case TPC::BIv_i32_ld_tnsr_partial_mod_b:
+  case TPC::BIv_u32_ld_tnsr_partial_mod_b:
+  case TPC::BIv_i16_ld_tnsr_partial_mod_b:
+  case TPC::BIv_u16_ld_tnsr_partial_mod_b:
+  case TPC::BIv_i8_ld_tnsr_partial_mod_b:
+  case TPC::BIv_u8_ld_tnsr_partial_mod_b:
+  case TPC::BIv_i1_ld_tnsr_partial_mod_b:
+  case TPC::BIv_f32_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_bf16_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_f16_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_f8_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_h8_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_i32_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_u32_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_i16_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_u16_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_i8_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_u8_ld_tnsr_partial_mod_vb:
+  case TPC::BIv_i1_ld_tnsr_partial_mod_vb:
+    return emit_LD_TNSR(CGF, BuiltinID, E, ReturnValue, Arch, 0, 0,
+                        Intrinsic::tpc_ld_tnsr_partial, true, /*IsMod=*/true);
 
   case TPC::BIv_f32_ld_tnsr_low_b:
   case TPC::BIv_bf16_ld_tnsr_low_b:
@@ -7191,6 +7398,34 @@ static Value *emitAutogeneratedIntrinsic(CodeGenFunction *CGF, unsigned BuiltinI
   case TPC::BIv_i1_ld_tnsr_partial_direct_vb:   
     return emit_LD_TNSR_DIRECT(CGF, BuiltinID, E, ReturnValue, Arch, 0, 0,
                                Intrinsic::tpc_ld_tnsr_partial_direct, true);
+
+  case TPC::BIv_f32_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_bf16_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_f16_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_f8_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_h8_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_i32_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_u32_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_i16_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_u16_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_i8_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_u8_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_i1_ld_tnsr_partial_direct_mod_b:
+  case TPC::BIv_f32_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_bf16_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_f16_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_f8_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_h8_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_i32_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_u32_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_i16_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_u16_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_i8_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_u8_ld_tnsr_partial_direct_mod_vb:
+  case TPC::BIv_i1_ld_tnsr_partial_direct_mod_vb:
+    return emit_LD_TNSR_DIRECT(CGF, BuiltinID, E, ReturnValue, Arch, 0, 0,
+                               Intrinsic::tpc_ld_tnsr_partial_direct, true,
+                               /*IsMod=*/true);
 
   case TPC::BIv_f32_ld_tnsr_high_partial_direct_b:  
   case TPC::BIv_bf16_ld_tnsr_high_partial_direct_b: 

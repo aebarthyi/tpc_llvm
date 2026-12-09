@@ -125,6 +125,15 @@ such inputs.
   Habana's library ors the low word into the high word (left) or the high word
   into the low word (right). The fork returns `a`. `int64_vec_shift` uses
   amounts of 1 to 63.
+* **`s_i64_ld_g` at `-O0`.** Habana's compiler loads the low word with
+  `ld_g inc_1 l0cs`, so the high word comes from 1 byte after the low word;
+  its `-O2` code steps 4 bytes, as the fork does at every level. `ld_st_g_64`
+  always runs at `-O2`.
+* **The carry read by an ADD with `SW_CARRY`.** Every integer ADD writes the
+  carry, and Habana's scheduler moves adds across an ADD that reads it, so the
+  carry can come from another add than the one before it in the source. The
+  fork keeps the order. `carry_gen_u32` reads the carry only through
+  `v_u32_carry_gen_b`.
 * **`ll32` and `ull32` in memory.** Habana's compiler crashes on a vector of
   32 longs in local memory, which every vector function of `tpc-int64.h` has
   at `-O0`, and on some combinations at `-O2`. The `int64_vec_*` kernels keep

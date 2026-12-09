@@ -26,7 +26,7 @@ void main(tensor in, tensor out, half a, half b, half inc, int p, unsigned char 
   // LLVM 17: "Missing vector size".
   __global minifloat *pf = (__global minifloat *)gen_addr(c, in);
   fs = s_f8_ld_g_inc(&pf);
-  // CHECK: call { f8_143, ptr addrspace(3) } @llvm.tpc.ld.g.inc.f8_143.p3(
+  // CHECK: call { f8_143, ptr addrspace(3) } @llvm.tpc.ld.g.inc.f8_143.p3.i1(
   s_f8_st_g_inc(&pf, fs);
   // CHECK: call ptr addrspace(3) @llvm.tpc.st.g.inc.p3.f8_143(
 

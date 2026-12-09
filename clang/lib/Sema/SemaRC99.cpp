@@ -1876,6 +1876,8 @@ static const llvm::fltSemantics &getSemanticsFromType(ASTContext &Context, QualT
 
 static unsigned getIntWidthFromType(ASTContext &Context, QualType Ty) {
   Ty = Ty.getCanonicalType();
+  if (Ty == Context.LongTy || Ty == Context.UnsignedLongTy)
+    return Context.getIntWidth(Ty);
   if (Ty == Context.IntTy || Ty == Context.UnsignedIntTy)
     return 32;
   if (Ty == Context.ShortTy || Ty == Context.UnsignedShortTy)

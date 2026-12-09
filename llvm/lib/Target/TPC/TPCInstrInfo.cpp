@@ -2533,6 +2533,9 @@ int TPCInstrInfo::getTPCOperandLatency(const InstrItineraryData *ItinData,
   // Habana's compiler waits 7 cycles after GEN_ADDR for both, and with 2
   // cycles from a predicate write the simulator loads only some lanes.
   switch (UseMI.getOpcode()) {
+  case TPC::LD_G_INCvap:
+  case TPC::LD_Gg4_INCvap:
+  case TPC::LD_Gg4_INCvam:
   case TPC::LD_G_P_INCvap:
   case TPC::LD_G_P_INCvam:
   case TPC::LD_G_P_INCg4vap:

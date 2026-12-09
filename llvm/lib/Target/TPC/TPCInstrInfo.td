@@ -2332,6 +2332,7 @@ def LD_GIwap : LoadInst_LD_GI  <0b001100, IRF,  "ld_g $sw $dimmask $dest, $addr,
 
 def LD_G_INCsap : LoadInst_LD_G_INC  <0b001100, SRF,  "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Gen3]>;
 def LD_G_INCpap : LoadInst_LD_G_INC  <0b001100, SPRF, "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Gen3]>;
+def LD_G_INCvap : LoadInst_LD_G_INC  <0b001100, VRF,  "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Gen3]>;
 def LD_G_INCIap : LoadInst_LD_GI_INC <0b001100, IRF,  "ld_g $sw $dimmask $dest, $addr, $pred", DMask.Imm>, Requires<[Gen3]>;
 def LD_G_INCIwap : LoadInst_LD_GI_INC<0b001100, IRF,  "ld_g $sw $dimmask $dest, $addr, $pred", DMask.Reg>, Requires<[Gen3]>;
 
@@ -2347,6 +2348,8 @@ def LD_Gg4Iwap : LoadInst_LD_GIg4 <0b001100, IRF,  "ld_g $sw $dimmask $dest, $ad
 def LD_Gg4_INCsap  : LoadInst_LD_Gg4_INC  <0b001100, SRF,  "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Gen4Plus]>;
 def LD_Gg5_INCzap  : LoadInst_LD_G64_INC  <0b001100, ZRF,  "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Doron1]>;
 def LD_Gg4_INCpap  : LoadInst_LD_Gg4_INC  <0b001100, SPRF, "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Gen4Plus]>;
+def LD_Gg4_INCvap  : LoadInst_LD_Gg4_INC  <0b001100, VRF,  "ld_g $sw $dest, $addr, $pred", SPred>, Requires<[Gen4Plus]>;
+def LD_Gg4_INCvam  : LoadInst_LD_Gg4_INC  <0b001100, VRF,  "ld_g $sw $dest, $addr, $pred", VPred>, Requires<[Gen4Plus]>;
 def LD_G_INCg4Iap  : LoadInst_LD_GI_INCg4 <0b001100, IRF,  "ld_g $sw $dimmask $dest, $addr, $pred", DMask.Imm>, Requires<[Gen4Plus]>;
 def LD_G_INCg4Iwap : LoadInst_LD_GI_INCg4 <0b001100, IRF,  "ld_g $sw $dimmask $dest, $addr, $pred", DMask.Reg>, Requires<[Gen4Plus]>;
 
@@ -2593,6 +2596,39 @@ foreach T1 = [v256i8, v256f8_143, v256f8_152] in
                 i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
   }
 
+
+// An 8-bit LOOKUP_2C (v_u8/i8/f8/h8_lookup_2c) is the same: BV8_0 then BV8_1
+// into the same register pair (part 1 then part 2 of each on doron1), as in
+// Habana's compiler.
+let AddedComplexity = 10 in
+foreach T1 = [v256i8, v256f8_143, v256f8_152] in
+  foreach T2 = [v256i8, v128i16, v64i32] in {
+    defvar T = DoubleVector<T1>.Type;
+    def : Pat<(T (int_tpc_lookup_2c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+              (T (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpBV8_1Switch $sw),
+                (T (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpBV8_0Switch $sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen3Plus, PriorDoron1]>;
+    def : Pat<(T (int_tpc_lookup_2c T2:$src, i32:$src1, (i32 imm:$sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+              (T (LOOKUP_2Cs T2:$src, i32:$src1, (LkpBV8_1Switch $sw),
+                (T (LOOKUP_2Cs T2:$src, i32:$src1, (LkpBV8_0Switch $sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Gen3Plus, PriorDoron1]>;
+    def : Pat<(T (int_tpc_lookup_2c T2:$src, (i32 imm:$fid), (i32 LkpImmFidSw:$sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+              (T (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpBV8_1Part2Switch $sw),
+                (T (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpBV8_1Switch $sw),
+                  (T (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpBV8_0Part2Switch $sw),
+                    (T (LOOKUP_2Ci T2:$src, (i32 imm:$fid), (LkpBV8_0Switch $sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+                    i1:$pred, (i1 imm:$polarity))),
+                  i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
+    def : Pat<(T (int_tpc_lookup_2c T2:$src, i32:$src1, (i32 imm:$sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+              (T (LOOKUP_2Cs T2:$src, i32:$src1, (LkpBV8_1Part2Switch $sw),
+                (T (LOOKUP_2Cs T2:$src, i32:$src1, (LkpBV8_1Switch $sw),
+                  (T (LOOKUP_2Cs T2:$src, i32:$src1, (LkpBV8_0Part2Switch $sw),
+                    (T (LOOKUP_2Cs T2:$src, i32:$src1, (LkpBV8_0Switch $sw), T:$income, i1:$pred, (i1 imm:$polarity))),
+                    i1:$pred, (i1 imm:$polarity))),
+                  i1:$pred, (i1 imm:$polarity))),
+                i1:$pred, (i1 imm:$polarity)))>, Requires<[Doron1]>;
+  }
 
 //------ LD_TNSR ---------------------------------------------------------------
 
