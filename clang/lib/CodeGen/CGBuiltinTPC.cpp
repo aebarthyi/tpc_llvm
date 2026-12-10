@@ -2766,8 +2766,12 @@ static Value *emit_LD_ST_G_64(CodeGenFunction *CGF, unsigned BuiltinID,
         CGF->CGM.getIntrinsic(Intrinsic::tpc_ld_g, {I32, Pred->getType()});
     Hi = B.CreateCall(Ld, {Ptr, B.getInt32(0), HiIncome, Pred, Polarity});
   }
-  Value *Result = B.CreateOr(B.CreateShl(B.CreateZExt(Hi, I64), 32),
-                             B.CreateZExt(Lo, I64));
+  // One creating call per statement: C++ leaves the order of arguments open,
+  // and GCC and clang choose differently.
+  Value *HiWide = B.CreateZExt(Hi, I64);
+  Value *HiPart = B.CreateShl(HiWide, 32);
+  Value *LoPart = B.CreateZExt(Lo, I64);
+  Value *Result = B.CreateOr(HiPart, LoPart);
   return B.CreateZExtOrTrunc(Result, CGF->ConvertType(E->getType()));
 }
 
