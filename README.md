@@ -131,8 +131,8 @@ the downloads with `sha256sum -c`.
 
 ```sh
 # Ubuntu 24.04; on 22.04, take the ubuntu-22.04 file.
-wget https://github.com/aebarthyi/tpc_llvm/releases/download/v1.1.0/tpc-llvm_1.1.0_ubuntu-24.04_amd64.deb
-sudo apt install ./tpc-llvm_1.1.0_ubuntu-24.04_amd64.deb
+wget https://github.com/aebarthyi/tpc_llvm/releases/download/v1.1.1/tpc-llvm_1.1.1_ubuntu-24.04_amd64.deb
+sudo apt install ./tpc-llvm_1.1.1_ubuntu-24.04_amd64.deb
 ```
 
 `sudo apt remove tpc-llvm` uninstalls it.
@@ -146,15 +146,15 @@ The compiler finds its headers relative to itself, so the directory can go
 anywhere:
 
 ```sh
-wget https://github.com/aebarthyi/tpc_llvm/releases/download/v1.1.0/tpc-llvm-1.1.0-ubuntu-22.04-x86_64.tar.gz
-sudo tar -C /opt -xzf tpc-llvm-1.1.0-ubuntu-22.04-x86_64.tar.gz   # /opt/tpc-llvm
+wget https://github.com/aebarthyi/tpc_llvm/releases/download/v1.1.1/tpc-llvm-1.1.1-ubuntu-22.04-x86_64.tar.gz
+sudo tar -C /opt -xzf tpc-llvm-1.1.1-ubuntu-22.04-x86_64.tar.gz   # /opt/tpc-llvm
 ```
 
 ### Using the Installed Compiler
 
 ```sh
 export PATH=/opt/tpc-llvm/bin:$PATH   # add this line to ~/.bashrc to keep it
-tpc-clang --version                   # ... (tpc-llvm 1.1.0)
+tpc-clang --version                   # ... (tpc-llvm 1.1.1)
 tpc-clang -march=gaudi2 -O2 -c kernel.c -o kernel.o
 tpc-llvm-objdump --triple=tpc --mcpu=gaudi2 -d kernel.o
 ```
