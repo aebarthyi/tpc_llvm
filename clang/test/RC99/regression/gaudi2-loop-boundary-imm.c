@@ -1,7 +1,7 @@
 // RUN: %tpc_clang -S -O2 -march=gaudi2 -DBOUND=7168 -mllvm -tpc-modulo-schedule=false %s -o - | FileCheck %s --check-prefix=REG
 // RUN: %tpc_clang -S -O2 -march=gaudi2 -DBOUND=6144 -mllvm -tpc-modulo-schedule=false %s -o - | FileCheck %s --check-prefix=IMM
 // RUN: %tpc_clang -S -O2 -march=gaudi2 -DBOUND=4224 -mllvm -tpc-modulo-schedule=false %s -o - | FileCheck %s --check-prefix=EPI
-// RUN: %tpc_clang -S -O2 -march=gaudi2 -DBOUND=7168 -mllvm -tpc-modulo-schedule=true %s -o - | FileCheck %s --check-prefix=SMS
+// RUN: %tpc_clang -S -O2 -march=gaudi2 -DBOUND=7168 -mllvm -tpc-modulo-schedule=true -mllvm -tpc-machine-unroll-count=0 %s -o - | FileCheck %s --check-prefix=SMS
 // RUN: %tpc_clang -S -O2 -march=gaudi2 -DBOUND=7168 -mllvm -tpc-modulo-schedule=false -mllvm -tpc-loop-boundary-to-reg=false %s -o - | FileCheck %s --check-prefix=OFF
 // RUN: %tpc_clang -S -O2 -march=gaudi -DBOUND=7168 %s -o - | FileCheck %s --check-prefix=OFF
 
@@ -11,7 +11,9 @@
 // the simulator runs it). Such a boundary goes to the LOOP in a register.
 // 7168 = 0x1C00 gives 0x38; 6144 gives 0x30 and stays an immediate. With
 // 4224 the machine unroller's epilogue loop gets the boundary 0x1080, which
-// gives 0x21. The pipeliner (SMS) makes another loop with the same boundary.
+// gives 0x21. The pipeliner (SMS) makes another loop with the same boundary
+// (with the machine unroller off: on this loop the two tie, and the unroller
+// is preferred).
 
 void main(tensor in, tensor out) {
   int5 c = 0;

@@ -623,6 +623,7 @@ static SDValue helperExtractSubRegSDValue(unsigned subReg, const SDLoc &DL,
   setTargetDAGCombine(ISD::VSELECT);
   setTargetDAGCombine(ISD::EXTRACT_VECTOR_ELT);
   setTargetDAGCombine(ISD::INSERT_VECTOR_ELT);
+  setTargetDAGCombine(ISD::SETCC);
 
   setMinFunctionAlignment(Align(2));
   computeRegisterProperties(Subtarget->getRegisterInfo());
@@ -11743,6 +11744,24 @@ SDValue TPCTargetLowering::PerformDAGCombine(SDNode *N,
     return performVSelectCombine(N, DAG, DCI, Subtarget);
   case ISD::EXTRACT_VECTOR_ELT:
     return performExtractVectorEltCombine(N, DAG);
+  case ISD::SETCC: {
+    // A compare whose operands have the same sign gives the same result
+    // signed, and costs the same. The machine loop passes (the pipeliner's
+    // counter, the machine unroller) know a loop's test as a signed compare;
+    // instcombine makes it unsigned once the index space offset is known not
+    // to be negative, and ga_clamp lost its unrolling, 0.55x as fast.
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
+    if (N->getFlags().hasSameSign() && ISD::isUnsignedIntSetCC(CC) &&
+        N->getOperand(0).getValueType() == MVT::i32) {
+      ISD::CondCode Signed = CC == ISD::SETULT   ? ISD::SETLT
+                             : CC == ISD::SETULE ? ISD::SETLE
+                             : CC == ISD::SETUGT ? ISD::SETGT
+                                                 : ISD::SETGE;
+      return DAG.getSetCC(SDLoc(N), N->getValueType(0), N->getOperand(0),
+                          N->getOperand(1), Signed);
+    }
+    break;
+  }
   case ISD::INSERT_VECTOR_ELT: {
     // insert (insert V, a, i), b, i -> insert V, b, i for a coordinate
     // (int5) that a store also uses. The copies of an unrolled loop body set

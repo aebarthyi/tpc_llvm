@@ -98,6 +98,8 @@ void initializeTPCIndexMapPass(PassRegistry&);
 
 FunctionPass *createTPCIndexGen();
 void initializeTPCIndexGenPass(PassRegistry &);
+FunctionPass *createTPCLoopMaxTripCount();
+void initializeTPCLoopMaxTripCountPass(PassRegistry &);
 
 /// Keeps vectors stored to VLM at constant addresses in registers
 /// (TPCLocalMemoryForwarding.cpp).

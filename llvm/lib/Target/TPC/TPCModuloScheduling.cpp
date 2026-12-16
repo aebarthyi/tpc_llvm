@@ -681,6 +681,9 @@ class TPCPipelinerLoopInfo : public TargetInstrInfo::PipelinerLoopInfo {
   bool Independent;
   /// The counter, when the loop counts in a way the MVE expander can test.
   std::optional<LoopCounter> Counter;
+  /// The most iterations the loop can run, from its counter or from
+  /// ScalarEvolution (TPCLoopMaxTripCount.cpp).
+  std::optional<int64_t> MaxTripCount;
   /// The block before the loop, where bounds for the tests are computed.
   MachineBasicBlock *Preheader;
   /// What the machine unroller would make of the loop, if it would unroll it.
@@ -695,12 +698,14 @@ public:
   TPCPipelinerLoopInfo(const TargetInstrInfo &TII, MachineRegisterInfo &MRI,
                        MachineInstr *Comp, ArrayRef<MachineOperand> ExitCond,
                        bool Independent, std::optional<LoopCounter> Counter,
+                       std::optional<int64_t> MaxTripCount,
                        MachineBasicBlock *Preheader,
                        std::optional<AutoUnrollEstimate> Unroll,
                        unsigned AsIs,
                        ArrayRef<std::pair<MachineInstr *, unsigned>> Reslotted)
       : TII(TII), MRI(MRI), Comp(Comp), ExitCond(ExitCond),
-        Independent(Independent), Counter(Counter), Preheader(Preheader),
+        Independent(Independent), Counter(Counter),
+        MaxTripCount(MaxTripCount), Preheader(Preheader),
         Unroll(Unroll), AsIs(AsIs), Reslotted(Reslotted) {}
 
   ~TPCPipelinerLoopInfo() override { restoreSlots(); }
@@ -816,8 +821,7 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   bool Use = Stages > 1 && Stages <= 4;
   // A loop too short to fill the pipeline and run the kernel a few times
   // would only pay for its check.
-  if (Counter && Counter->MaxTripCount &&
-      *Counter->MaxTripCount < int64_t(2 * Stages))
+  if (MaxTripCount && *MaxTripCount < int64_t(2 * Stages))
     Use = false;
   // On a tie the unroller's loop is simpler: no check of the trip count, no
   // prologue and epilogue (and on the card the loops that tie, streaming
@@ -839,9 +843,8 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
                                      std::to_string(Unroll->Before) + " -> " +
                                      std::to_string(Unroll->After)
                                : std::string("does not apply"))
-                    << (Counter && Counter->MaxTripCount
-                            ? "; at most " +
-                                  std::to_string(*Counter->MaxTripCount) +
+                    << (MaxTripCount
+                            ? "; at most " + std::to_string(*MaxTripCount) +
                                   " iterations"
                             : std::string())
                     << (Use ? "; pipelined" : "; not pipelined")
@@ -1168,6 +1171,20 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
   std::optional<LoopCounter> Counter;
   if (Preheader)
     Counter = analyzeCounter(*Comp, Cond[1].getImm() == 0, *LoopBB, MRI);
+  // The most iterations the loop can run: what the counter shows, or what
+  // ScalarEvolution proved for the IR loop (TPCLoopMaxTripCount.cpp).
+  std::optional<int64_t> MaxTripCount;
+  if (Counter)
+    MaxTripCount = Counter->MaxTripCount;
+  if (const BasicBlock *BB = LoopBB->getBasicBlock())
+    if (const Instruction *T = BB->getTerminator())
+      if (MDNode *LoopID = T->getMetadata(LLVMContext::MD_loop))
+        if (MDNode *MD = findOptionMDForLoopID(
+                LoopID, "llvm.loop.tpc.max_trip_count")) {
+          const int64_t N =
+              mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
+          MaxTripCount = std::min(MaxTripCount.value_or(N), N);
+        }
 
   // The dependence analysis takes a MachineLoop. The pipeliner may already
   // have changed other loops of the function, so the loops are computed anew.
@@ -1275,7 +1292,8 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
 
   return std::make_unique<TPCPipelinerLoopInfo>(*this, MRI, Comp, Cond,
                                                 Independent, Counter,
-                                                Preheader, Unroll, E.Before,
+                                                MaxTripCount, Preheader,
+                                                Unroll, E.Before,
                                                 Reslotted);
 }
 

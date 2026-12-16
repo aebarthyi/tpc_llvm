@@ -54,6 +54,7 @@ extern "C" void LLVMInitializeTPCTarget() {
   initializeTPCCarryDepsPass(Registry);
   initializeTPCSplitI64Pass(Registry);
   initializeTPCSinkInvariantVectorsPass(Registry);
+  initializeTPCLoopMaxTripCountPass(Registry);
   initializeTPCLatencyResolverPass(Registry); // for -run-pass=tpclatresolver
 }
 
@@ -437,6 +438,9 @@ TargetPassConfig *TPCTargetMachine::createPassConfig(PassManagerBase &PM) {
 
 void TPCPassConfig::addIRPasses() {
   addPass(createTPCIndexGen());
+  // Before loop strength reduction rewrites the exit tests.
+  if (getOptLevel() != CodeGenOptLevel::None)
+    addPass(createTPCLoopMaxTripCount());
   TargetPassConfig::addIRPasses();
   if (getOptLevel() != CodeGenOptLevel::None)
     addPass(createTPCLocalMemoryForwarding());

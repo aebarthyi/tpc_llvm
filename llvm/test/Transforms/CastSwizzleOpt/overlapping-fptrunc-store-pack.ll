@@ -31,7 +31,7 @@ define void @main() {
 ; CHECK-NEXT:  bb:
 ; CHECK-NEXT:    [[I:%.*]] = tail call <5 x i32> @llvm.tpc.get.index.space.offset()
 ; CHECK-NEXT:    [[I23:%.*]] = tail call <5 x i32> @llvm.tpc.get.index.space.size()
-; CHECK-NEXT:    [[I24:%.*]] = add <5 x i32> [[I23]], [[I]]
+; CHECK-NEXT:    [[I24:%.*]] = add nuw <5 x i32> [[I23]], [[I]]
 ; CHECK-NEXT:    [[I25:%.*]] = extractelement <5 x i32> [[I]], i64 0
 ; CHECK-NEXT:    [[I26:%.*]] = shl i32 [[I25]], 7
 ; CHECK-NEXT:    [[I27:%.*]] = extractelement <5 x i32> [[I24]], i64 0
@@ -97,7 +97,7 @@ define void @main() {
 ; CHECK-NEXT:    [[I39_US:%.*]] = icmp slt i32 [[I54_US]], [[I28]]
 ; CHECK-NEXT:    br i1 [[I39_US]], label [[BB40_US]], label [[BB37_BB55_CRIT_EDGE_US]]
 ; CHECK:       bb37.bb55_crit_edge:
-; CHECK-NEXT:    [[I56_US]] = add nsw i32 [[I3424_US]], 1
+; CHECK-NEXT:    [[I56_US]] = add nuw nsw i32 [[I3424_US]], 1
 ; CHECK-NEXT:    [[I35_US:%.*]] = icmp slt i32 [[I56_US]], [[I30]]
 ; CHECK-NEXT:    br i1 [[I35_US]], label [[BB36_US]], label [[BB57]]
 ; CHECK:       bb57:

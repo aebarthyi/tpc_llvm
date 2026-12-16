@@ -33,8 +33,11 @@ class TPCIntrin<list<LLVMType> ret_types,
 
 let TargetPrefix = "tpc" in {  // All intrinsics start with "llvm.tpc.".
 
-def int_tpc_get_index_space_offset : TPCIntrin<[llvm_v5i32_ty], [], [IntrNoMem]>;
-def int_tpc_get_index_space_size   : TPCIntrin<[llvm_v5i32_ty], [], [IntrNoMem]>;
+// Index space coordinates and sizes are never negative.
+def int_tpc_get_index_space_offset : TPCIntrin<[llvm_v5i32_ty], [],
+    [IntrNoMem, Range<RetIndex, 0, 2147483647>]>;
+def int_tpc_get_index_space_size   : TPCIntrin<[llvm_v5i32_ty], [],
+    [IntrNoMem, Range<RetIndex, 0, 2147483647>]>;
 
 def int_tpc_read_lfsr              : TPCIntrin<[llvm_v256i8_ty],
                                                [ llvm_v256i8_ty,     // Income
