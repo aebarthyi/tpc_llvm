@@ -2,21 +2,21 @@
 // RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=14 -mllvm -tpc-sched-tight=false %s -o - | FileCheck --check-prefix=OFF %s
 // RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=18 %s -o - | FileCheck %s
 // RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=18 -mllvm -tpc-sched-tight=false %s -o - | FileCheck --check-prefix=OFF %s
-// RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=20 %s -o %t.on.s
-// RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=20 -mllvm -tpc-sched-tight=false %s -o %t.off.s
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=26 %s -o %t.on.s
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -DROWS=26 -mllvm -tpc-sched-tight=false %s -o %t.off.s
 // RUN: FileCheck --check-prefix=OFF %s < %t.on.s
 // RUN: sed '/tpc_compiler/,$d' %t.on.s > %t.on.code
 // RUN: sed '/tpc_compiler/,$d' %t.off.s > %t.off.code
 // RUN: diff %t.on.code %t.off.code
 
 // The copies of the unrolled loop overlap so far that the block needs a few
-// more vector registers than there are, with the index vectors live through
-// it, and the allocator spilled those, to load them in every iteration. Another
+// more vector registers than there are, with the index vectors live through it,
+// and the allocator spilled those, to load them in every iteration. Another
 // schedule is as short and fits: with 14 rows one that leaves 4 registers free,
-// with 18 one that leaves 1. With 20 rows both are longer. The first schedule
-// is then kept, and the allocator spills as if the others had not been tried:
-// the instructions moved for them left their slot indexes behind, which
-// changed the spill weights.
+// with 18 one that leaves 1. With 26 rows both are longer (up to 24 rows one
+// with at most one spill is found). The first schedule is then kept, and the
+// allocator spills as if the others had not been tried: the instructions moved
+// for them left their slot indexes behind, which changed the spill weights.
 
 void main(tensor in, tensor index, tensor out) {
   const int5 start = get_index_space_offset();

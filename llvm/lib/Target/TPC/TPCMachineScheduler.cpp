@@ -1958,6 +1958,20 @@ void TPCSchedStrategy::TPCSchedBoundary::bumpNode(SUnit *SU, bool isPostRA) {
     }
   }
 
+  // An instruction picked before its operands are ready issues when they are:
+  // above, the clock moves there when the instruction fits in the current
+  // cycle. When it also had to wait for its slot, the clock moved on one cycle
+  // only and fell behind it; every other candidate then looked further from
+  // ready than it was. The schedule for the fewest registers ignores latency,
+  // and there the clock only decides when the height of an instruction starts
+  // to count (isLatencyBound): keeping up got there sooner, and
+  // vector-spill-retry-sink.c no longer fitted its registers.
+  if (isTop() && SU->TopReadyCycle > CurrCycle &&
+      (isPostRA || !DAG->ScheduleForMinRegs)) {
+    startNewCycle = true;
+    MinReadyCycle = SU->TopReadyCycle;
+  }
+
   // Check the instruction group dispatch limit.
   // TODO: Check if this SU must end a dispatch group.
   IssueCount += SchedModel->getNumMicroOps(SU->getInstr());

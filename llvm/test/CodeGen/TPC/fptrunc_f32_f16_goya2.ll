@@ -3,12 +3,13 @@
 ; the copies of each instruction together.)
 
 ; Each half converts on a single lane, and the dual group moves take all lanes.
+; The packs of the two halves are independent and may interleave.
 ; CHECK: convert.f32 target_type=f16 [[SRC0:%V[0-9]+]], %V{{[0-9]+}}
 ; CHECK: convert.f32 target_type=f16 [[SRC1:%V[0-9]+]], %V{{[0-9]+}}
-; CHECK: pack.f16 source_group=0 element_stride=2 [[TMP0:%V[0-9]+]], [[SRC0]]
-; CHECK: pack.f16 source_group=1 element_stride=2 [[TMP0]], [[SRC0]]
-; CHECK: pack.f16 source_group=0 element_stride=2 [[TMP1:%V[0-9]+]], [[SRC1]]
-; CHECK: pack.f16 source_group=1 element_stride=2 [[TMP1]], [[SRC1]]
+; CHECK-DAG: pack.f16 source_group=0 element_stride=2 [[TMP0:%V[0-9]+]], [[SRC0]]
+; CHECK-DAG: pack.f16 source_group=1 element_stride=2 [[TMP0]], [[SRC0]]
+; CHECK-DAG: pack.f16 source_group=0 element_stride=2 [[TMP1:%V[0-9]+]], [[SRC1]]
+; CHECK-DAG: pack.f16 source_group=1 element_stride=2 [[TMP1]], [[SRC1]]
 ; CHECK: mov_dg all sdg0=1 sdg1=2 sdg2=3 sdg3=0 weg0=2 weg1=1 weg2=0 weg3=0 [[DST:%V[0-9]+]], [[DST]], -0x1
 ; CHECK: mov_dg src=3 dst=1 wr_lg=0x0 wr_ug=0x1 [[DST]], [[DST]], -0x1
 ; CHECK: mov_dg all sdg0=1 sdg1=3 sdg2=0 sdg3=2 weg0=0 weg1=0 weg2=1 weg3=1 [[DST]], %V{{[0-9]+}}, -0x1
