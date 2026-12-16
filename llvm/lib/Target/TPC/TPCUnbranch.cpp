@@ -4,9 +4,11 @@
 //===----------------------------------------------------------------------===//
 #ifdef LLVM_TPC_COMPILER
 
+#include "TPC.h"
 #include "TPCTargetMachine.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/InstIterator.h"
@@ -346,6 +348,35 @@ static unsigned numVectorArithmetic(const BasicBlock &BB) {
   return N;
 }
 
+// A load that its condition guards, as PAR[r] under r > 0, may read outside
+// the memory when the condition fails: the simulator stops on such a scalar
+// local load ("Wrong SLM address"), and on the card a vector one past the
+// 16 KB of local memory of a kernel with lookups resets the TPC. Habana's
+// compiler does it under the condition's predicate. A local load not known to
+// be safe is moved as the intrinsic with the predicate, if there is one for
+// its type; any other such load keeps its branch.
+static bool isUnsafeLoad(const Instruction &I) {
+  return isa<LoadInst>(I) && !isSafeToSpeculativelyExecute(&I);
+}
+
+static Intrinsic::ID predicatedLoad(const LoadInst &LI) {
+  if (!LI.isSimple())
+    return Intrinsic::not_intrinsic;
+  Type *T = LI.getType();
+  switch (LI.getPointerAddressSpace()) {
+  case LOCAL_SCALAR:
+    if ((T->isIntegerTy(32) || T->isFloatTy()) && LI.getAlign() >= 4)
+      return Intrinsic::tpc_ld_l;
+    break;
+  case LOCAL_VECTOR:
+    if (isa<FixedVectorType>(T) && T->getPrimitiveSizeInBits() == 2048 &&
+        LI.getAlign() >= 256)
+      return Intrinsic::tpc_ld_l_v;
+    break;
+  }
+  return Intrinsic::not_intrinsic;
+}
+
 // check instructions are good to move BB
 static bool BBBad(BasicBlock *bb_accept, BasicBlock *rbb) {
   int instr_count = 0;
@@ -387,6 +418,9 @@ static bool BBBad(BasicBlock *bb_accept, BasicBlock *rbb) {
       }
     } else if (dyn_cast<StoreInst>(&I)) {
       // not able now how
+      return true;
+    } else if (isUnsafeLoad(I) &&
+               predicatedLoad(cast<LoadInst>(I)) == Intrinsic::not_intrinsic) {
       return true;
     } else if (dyn_cast<CallInst>(&I)) {
       return true;
@@ -576,6 +610,27 @@ static void MoveInstructionsUp(BasicBlock *bb_donor, BasicBlock *bb_accept,
           intrins->insertBefore(lasti);
         }
       }
+      continue;
+    }
+
+    if (kind_pred != NoPred && isUnsafeLoad(I)) {
+      auto *LI = cast<LoadInst>(&I);
+      Intrinsic::ID ID = predicatedLoad(*LI);
+      assert(ID != Intrinsic::not_intrinsic && "BBBad keeps such a load");
+      Type *T = LI->getType(), *I32 = Type::getInt32Ty(Ctx),
+           *I1 = Type::getInt1Ty(Ctx);
+      Function *Ld =
+          ID == Intrinsic::tpc_ld_l
+              ? Intrinsic::getOrInsertDeclaration(Func.getParent(), ID, {T})
+              : Intrinsic::getOrInsertDeclaration(Func.getParent(), ID, {T, I1});
+      CallInst *Call = Builder.CreateCall(
+          Ld, {Builder.CreatePtrToInt(LI->getPointerOperand(), I32),
+               ConstantInt::get(I32, 0), UndefValue::get(T),
+               cast<BranchInst>(lasti)->getCondition(),
+               ConstantInt::get(I1, kind_pred == FalsePred)});
+      Call->takeName(LI);
+      LI->replaceAllUsesWith(Call);
+      LI->eraseFromParent();
       continue;
     }
 
