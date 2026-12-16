@@ -232,6 +232,34 @@ static bool isFloatData(TPCII::OpType X) {
   }
 }
 
+// A COPY between two halves of one virtual vector register pair, such as
+// %r.sub_1 = COPY %r.sub_0.
+static bool isVectorLaneCopy(const MachineInstr &MI,
+                             const MachineRegisterInfo &MRI) {
+  if (!MI.isCopy())
+    return false;
+  const MachineOperand &Dst = MI.getOperand(0), &Src = MI.getOperand(1);
+  if (!Dst.getReg().isVirtual() || Dst.getReg() != Src.getReg() ||
+      !Dst.getSubReg() || !Src.getSubReg() ||
+      Dst.getSubReg() == Src.getSubReg())
+    return false;
+  const TargetRegisterClass *RC = MRI.getRegClass(Dst.getReg());
+  return TPC::DRFRegClass.hasSubClassEq(RC) ||
+         TPC::ARFRegClass.hasSubClassEq(RC);
+}
+
+// Sets the latency of the data edges from Pred to Succ, in both lists.
+static void setDataLatency(SUnit &Pred, SUnit &Succ, unsigned Lat) {
+  for (SDep &D : Succ.Preds)
+    if (D.getSUnit() == &Pred && D.getKind() == SDep::Data)
+      D.setLatency(Lat);
+  for (SDep &S : Pred.Succs)
+    if (S.getSUnit() == &Succ && S.getKind() == SDep::Data)
+      S.setLatency(Lat);
+  Succ.setDepthDirty();
+  Pred.setHeightDirty();
+}
+
 void TPCSubtarget::TPCDAGMutation::apply(ScheduleDAGInstrs *DAG) {
   const TPCSubtarget &Subtarget = DAG->MF.getSubtarget<TPCSubtarget>();
   LLVM_DEBUG(dbgs() << "*** Applying TPC DAG Mutation\n");
@@ -444,6 +472,44 @@ void TPCSubtarget::TPCDAGMutation::apply(ScheduleDAGInstrs *DAG) {
 
     for (auto &D : NewDeps) {
       SU.addPred(D);
+    }
+  }
+
+  // A copy between the halves of one register pair (a 32-bit result into
+  // both halves of a DRF, for a CONVERT that reads all its lanes) is not
+  // coalesced: after allocation it is a VPU MOV. Edges to and from a COPY get
+  // latency 1, as for a copy that goes away, so a MUL, the copy and the
+  // CONVERT looked 6 cycles long where they take 10 (6 to the MOV, 4 from
+  // it). The copy gets the producer's latency to the copy's users, and its
+  // vector users the 4 cycles of a MOV.
+  {
+    const MachineRegisterInfo &MRI = DAG->MF.getRegInfo();
+    for (SUnit &C : DAG->SUnits) {
+      if (!C.isInstr() || !isVectorLaneCopy(*C.getInstr(), MRI))
+        continue;
+      SmallVector<SUnit *, 4> Users;
+      for (const SDep &S : C.Succs) {
+        SUnit *U = S.getSUnit();
+        if (S.getKind() == SDep::Data && U->isInstr() &&
+            TPCII::isVPUInst(U->getInstr()->getDesc()))
+          Users.push_back(U);
+      }
+      for (SUnit *U : Users)
+        setDataLatency(C, *U, 4);
+      SmallVector<std::pair<SUnit *, unsigned>, 2> Defs;
+      for (const SDep &P : C.Preds) {
+        SUnit *D = P.getSUnit();
+        if (P.getKind() != SDep::Data || !D->isInstr() ||
+            D->getInstr()->isPseudo())
+          continue;
+        unsigned Lat = P.getLatency();
+        for (const SDep &S : D->Succs)
+          if (S.getKind() == SDep::Data && is_contained(Users, S.getSUnit()))
+            Lat = std::max(Lat, S.getLatency());
+        Defs.push_back({D, Lat});
+      }
+      for (auto [D, Lat] : Defs)
+        setDataLatency(*D, C, Lat);
     }
   }
 
