@@ -177,6 +177,43 @@ def SplatI8ToImm32 : SDNodeXForm<imm, [{
                                    SDLoc(N), MVT::i32);
 }]>;
 
+// The byte of an 8-bit immediate, as a 32-bit immediate.
+def I8ToImm32 : SDNodeXForm<imm, [{
+  return CurDAG->getTargetConstant(N->getZExtValue() & 0xFF, SDLoc(N),
+                                   MVT::i32);
+}]>;
+
+// A 32-bit value whose upper 24 bits are known to be zero. An 8-bit value lives
+// in a 32-bit register whose upper bits are unknown, so a byte splat masks it
+// first; a truncation of such a value needs no mask.
+def top24Zero : PatLeaf<(i32 SRF:$src), [{
+  return CurDAG->MaskedValueIsZero(SDValue(N, 0), APInt::getHighBitsSet(32, 24));
+}]>;
+
+// An 8-bit or/and used only by one splat (which uses it for every element),
+// which only shuffles take as their control: they can do it on the 32-bit
+// value instead. With any other user the 8-bit operation stays, and doing it
+// again would cost an instruction (dfl_conv's byte also became a vector).
+class SplatOnlyByte<SDNode Op> : PatFrag<(ops node:$a, node:$b), (Op node:$a, node:$b), [{
+  SDNode *Splat = nullptr;
+  for (SDNode *U : N->users()) {
+    if (Splat && U != Splat)
+      return false;
+    Splat = U;
+  }
+  if (!Splat)
+    return false;
+  for (const SDUse &U : Splat->uses()) {
+    const SDNode *S = U.getUser();
+    if (S->getOpcode() != ISD::INTRINSIC_WO_CHAIN || U.getOperandNo() != 2 ||
+        S->getConstantOperandVal(0) != Intrinsic::tpc_shuffle)
+      return false;
+  }
+  return true;
+}]>;
+def or_splatonly  : SplatOnlyByte<or>;
+def and_splatonly : SplatOnlyByte<and>;
+
 def FPToImm32 : SDNodeXForm<fpimm, [{
   const APFloat &Val = N->getValueAPF();
   APInt IC = Val.bitcastToAPInt();
@@ -7266,6 +7303,22 @@ foreach type = [v64f32, v128bf16, v128f16, v256f8_143, v256f8_152, v64i32, v128i
     def : Pat <(type (int_tpc_shuffle type:$src1, (v256i8 (vsplati8 i8:$src2)),  (i8 imm:$optype), (i32 imm:$sw), type:$income, pred:$pred, (i1 imm:$polarity))),
                (type (ConstructInsn<"SHUFFLEvs", pred>.Insn VRF:$src1,
                         (i32 (MULsip (i32 (ANDsip SRF:$src2, (i32 0xFF), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                                     (i32 0x01010101), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                        (i8 imm:$optype), (i32 imm:$sw), VRF:$income, pred:$pred, (i1 imm:$polarity)))>, Requires<[Gen4Plus]>;
+    // The control byte computed from a 32-bit value: the mask goes away or
+    // joins the operation that makes the byte.
+    def : Pat <(type (int_tpc_shuffle type:$src1, (v256i8 (vsplati8 (i8 (trunc top24Zero:$x)))), (i8 imm:$optype), (i32 imm:$sw), type:$income, pred:$pred, (i1 imm:$polarity))),
+               (type (ConstructInsn<"SHUFFLEvs", pred>.Insn VRF:$src1,
+                        (i32 (MULsip SRF:$x, (i32 0x01010101), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                        (i8 imm:$optype), (i32 imm:$sw), VRF:$income, pred:$pred, (i1 imm:$polarity)))>, Requires<[Gen4Plus]>;
+    def : Pat <(type (int_tpc_shuffle type:$src1, (v256i8 (vsplati8 (i8 (or_splatonly (trunc top24Zero:$x), (i8 imm:$c))))), (i8 imm:$optype), (i32 imm:$sw), type:$income, pred:$pred, (i1 imm:$polarity))),
+               (type (ConstructInsn<"SHUFFLEvs", pred>.Insn VRF:$src1,
+                        (i32 (MULsip (i32 (ORsip SRF:$x, (I8ToImm32 $c), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                                     (i32 0x01010101), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
+                        (i8 imm:$optype), (i32 imm:$sw), VRF:$income, pred:$pred, (i1 imm:$polarity)))>, Requires<[Gen4Plus]>;
+    def : Pat <(type (int_tpc_shuffle type:$src1, (v256i8 (vsplati8 (i8 (and_splatonly (trunc i32:$x), (i8 imm:$c))))), (i8 imm:$optype), (i32 imm:$sw), type:$income, pred:$pred, (i1 imm:$polarity))),
+               (type (ConstructInsn<"SHUFFLEvs", pred>.Insn VRF:$src1,
+                        (i32 (MULsip (i32 (ANDsip SRF:$x, (I8ToImm32 $c), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
                                      (i32 0x01010101), OpType.INT32, (i32 0), (IMPLICIT_DEF), SPRF_TRUE, (i1 0))),
                         (i8 imm:$optype), (i32 imm:$sw), VRF:$income, pred:$pred, (i1 imm:$polarity)))>, Requires<[Gen4Plus]>;
     def : Pat <(type (int_tpc_shuffle type:$src1, (v256i8 (vsplati8 (i8 imm:$src2))), (i8 imm:$optype), (i32 imm:$sw), type:$income, pred:$pred, (i1 imm:$polarity))),
