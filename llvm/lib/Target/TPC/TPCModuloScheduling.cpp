@@ -684,6 +684,8 @@ class TPCPipelinerLoopInfo : public TargetInstrInfo::PipelinerLoopInfo {
   /// The most iterations the loop can run, from its counter or from
   /// ScalarEvolution (TPCLoopMaxTripCount.cpp).
   std::optional<int64_t> MaxTripCount;
+  /// Whether the loop runs over the items an earlier loop selected.
+  bool SelectedCount = false;
   /// The block before the loop, where bounds for the tests are computed.
   MachineBasicBlock *Preheader;
   /// What the machine unroller would make of the loop, if it would unroll it.
@@ -699,13 +701,14 @@ public:
                        MachineInstr *Comp, ArrayRef<MachineOperand> ExitCond,
                        bool Independent, std::optional<LoopCounter> Counter,
                        std::optional<int64_t> MaxTripCount,
-                       MachineBasicBlock *Preheader,
+                       bool SelectedCount, MachineBasicBlock *Preheader,
                        std::optional<AutoUnrollEstimate> Unroll,
                        unsigned AsIs,
                        ArrayRef<std::pair<MachineInstr *, unsigned>> Reslotted)
       : TII(TII), MRI(MRI), Comp(Comp), ExitCond(ExitCond),
         Independent(Independent), Counter(Counter),
-        MaxTripCount(MaxTripCount), Preheader(Preheader),
+        MaxTripCount(MaxTripCount), SelectedCount(SelectedCount),
+        Preheader(Preheader),
         Unroll(Unroll), AsIs(AsIs), Reslotted(Reslotted) {}
 
   ~TPCPipelinerLoopInfo() override { restoreSlots(); }
@@ -823,6 +826,11 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   // would only pay for its check.
   if (MaxTripCount && *MaxTripCount < int64_t(2 * Stages))
     Use = false;
+  // A loop over the items an earlier loop selected runs a few times, often
+  // once or twice (moe_combine_p: a token's local experts), and pays the
+  // check, prologue and epilogue on each entry: 29308 cycles against 26076.
+  if (SelectedCount)
+    Use = false;
   // On a tie the unroller's loop is simpler: no check of the trip count, no
   // prologue and epilogue (and on the card the loops that tie, streaming
   // ones, run at the speed of memory either way).
@@ -847,6 +855,7 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
                             ? "; at most " + std::to_string(*MaxTripCount) +
                                   " iterations"
                             : std::string())
+                    << (SelectedCount ? "; over selected items" : "")
                     << (Use ? "; pipelined" : "; not pipelined")
                     << "\n");
   return Use;
@@ -1185,6 +1194,12 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
               mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
           MaxTripCount = std::min(MaxTripCount.value_or(N), N);
         }
+  bool SelectedCount = false;
+  if (const BasicBlock *BB = LoopBB->getBasicBlock())
+    if (const Instruction *T = BB->getTerminator())
+      if (MDNode *LoopID = T->getMetadata(LLVMContext::MD_loop))
+        SelectedCount =
+            findOptionMDForLoopID(LoopID, "llvm.loop.tpc.selected_count");
 
   // The dependence analysis takes a MachineLoop. The pipeliner may already
   // have changed other loops of the function, so the loops are computed anew.
@@ -1292,8 +1307,8 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
 
   return std::make_unique<TPCPipelinerLoopInfo>(*this, MRI, Comp, Cond,
                                                 Independent, Counter,
-                                                MaxTripCount, Preheader,
-                                                Unroll, E.Before,
+                                                MaxTripCount, SelectedCount,
+                                                Preheader, Unroll, E.Before,
                                                 Reslotted);
 }
 

@@ -9,11 +9,19 @@
 // pipeliner, not knowing it, gave a kernel for 2 at a time, a prologue and a
 // check: the kernel took 1.42x the cycles it takes with the plain loop.
 //
+// It also marks a loop that runs as many times as an earlier loop counted
+// items that pass a test, llvm.loop.tpc.selected_count: few, usually, and the
+// pipeliner leaves it alone. moe_combine_p sums each token's local experts,
+// one or two of eight: pipelined, the loop took 29308 cycles, 26076 plain.
+//
 //===----------------------------------------------------------------------===//
 
 #include "TPCTargetMachine.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
 #include "llvm/Transforms/Utils/LoopUtils.h"
@@ -58,6 +66,72 @@ FunctionPass *llvm::createTPCLoopMaxTripCount() {
   return new TPCLoopMaxTripCount();
 }
 
+// Whether X merges H and H + 1: an iteration that counts or not.
+static bool isCountStep(const Value *X, const PHINode *H, bool &Same,
+                        bool &Inc, SmallPtrSetImpl<const Value *> &Seen) {
+  using namespace PatternMatch;
+  if (X == H) {
+    Same = true;
+    return true;
+  }
+  if (match(X, m_Add(m_Specific(H), m_One()))) {
+    Inc = true;
+    return true;
+  }
+  if (!Seen.insert(X).second)
+    return true;
+  if (const auto *P = dyn_cast<PHINode>(X)) {
+    for (const Value *In : P->incoming_values())
+      if (!isCountStep(In, H, Same, Inc, Seen))
+        return false;
+    return true;
+  }
+  if (const auto *S = dyn_cast<SelectInst>(X))
+    return isCountStep(S->getTrueValue(), H, Same, Inc, Seen) &&
+           isCountStep(S->getFalseValue(), H, Same, Inc, Seen);
+  return false;
+}
+
+// Whether V counts the iterations of an earlier loop that pass a test: a phi
+// of that loop's header that starts from a constant and goes up by one in some
+// iterations only, the value it takes around the back edge, or a phi of such
+// counts and constants after it.
+static bool isSelectedCount(const Value *V, const LoopInfo &LI,
+                            SmallPtrSetImpl<const Value *> &Seen) {
+  const auto *P = dyn_cast<PHINode>(V);
+  if (!P || !Seen.insert(P).second)
+    return false;
+  const Loop *L = LI.getLoopFor(P->getParent());
+  if (L && L->getHeader() == P->getParent()) {
+    const BasicBlock *Latch = L->getLoopLatch(), *Pre = L->getLoopPredecessor();
+    if (!Latch || !Pre || P->getNumIncomingValues() != 2 ||
+        !isa<ConstantInt>(P->getIncomingValueForBlock(Pre)))
+      return false;
+    bool Same = false, Inc = false;
+    SmallPtrSet<const Value *, 8> Steps;
+    return isCountStep(P->getIncomingValueForBlock(Latch), P, Same, Inc,
+                       Steps) &&
+           Same && Inc;
+  }
+  // The value such a phi takes around the back edge.
+  if (L)
+    if (const BasicBlock *Latch = L->getLoopLatch())
+      for (const PHINode &H : L->getHeader()->phis())
+        if (H.getBasicBlockIndex(Latch) >= 0 &&
+            H.getIncomingValueForBlock(Latch) == P &&
+            isSelectedCount(&H, LI, Seen))
+          return true;
+  bool Any = false;
+  for (const Value *In : P->incoming_values()) {
+    if (isa<ConstantInt>(In))
+      continue;
+    if (!isSelectedCount(In, LI, Seen))
+      return false;
+    Any = true;
+  }
+  return Any;
+}
+
 bool TPCLoopMaxTripCount::runOnFunction(Function &F) {
   if (skipFunction(F))
     return false;
@@ -70,6 +144,22 @@ bool TPCLoopMaxTripCount::runOnFunction(Function &F) {
     if (unsigned N = SE.getSmallConstantMaxTripCount(L)) {
       LLVM_DEBUG(dbgs() << "At most " << N << " iterations: " << *L);
       addStringMetadataToLoop(L, "llvm.loop.tpc.max_trip_count", N);
+      Changed = true;
+    }
+    // A loop over the items an earlier loop selected, such as the experts of
+    // a token that are local: it runs a few times, but nothing tells how few.
+    // Its iterations are the count, give or take a constant; not a loop over
+    // the rest (from the count to a bound), which accept_tree has.
+    const SCEV *BTC = SE.getBackedgeTakenCount(L);
+    if (!isa<SCEVCouldNotCompute>(BTC) &&
+        SCEVExprContains(BTC, [&](const SCEV *S) {
+          SmallPtrSet<const Value *, 8> Seen;
+          const auto *U = dyn_cast<SCEVUnknown>(S);
+          return U && isSelectedCount(U->getValue(), LI, Seen) &&
+                 isa<SCEVConstant>(SE.getMinusSCEV(BTC, U));
+        })) {
+      LLVM_DEBUG(dbgs() << "Runs over selected items: " << *L);
+      addStringMetadataToLoop(L, "llvm.loop.tpc.selected_count");
       Changed = true;
     }
   }
