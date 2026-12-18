@@ -78,6 +78,7 @@ set(sources
   TPCExpandHWRegCopies.cpp
   TPCUnHardwareLoops.cpp
   TPCSetSpillBase.cpp
+  TPCReloadRename.cpp
   TPCExpandHWRegCopies.cpp
   TPCUnHardwareLoops.cpp
   TPCPredicateOptimizer.cpp

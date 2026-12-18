@@ -208,6 +208,8 @@ FunctionPass *createTPCPacketizer();
 FunctionPass *createTPCExpandHWRegCopies();
 FunctionPass *createTPCUnHardwareLoops();
 FunctionPass *createTPCSetSpillBase();
+FunctionPass *createTPCReloadRename();
+void initializeTPCReloadRenamePass(PassRegistry &);
 FunctionPass *createTPCSetIndxCoalescer();
 #ifdef DEPRECATED_TPC_ADDR_OPT
 FunctionPass *createTPCAddrOpt();

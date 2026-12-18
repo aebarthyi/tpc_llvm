@@ -56,6 +56,7 @@ extern "C" void LLVMInitializeTPCTarget() {
   initializeTPCSinkInvariantVectorsPass(Registry);
   initializeTPCLoopMaxTripCountPass(Registry);
   initializeTPCLatencyResolverPass(Registry); // for -run-pass=tpclatresolver
+  initializeTPCReloadRenamePass(Registry);
 }
 
 static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
@@ -561,4 +562,6 @@ void TPCPassConfig::addPreRegAlloc() {
 void TPCPassConfig::addPreSched2()  {
   addPass(createTPCSetSpillBase());
   addPass(createTPCCarryDeps());
+  if (getOptLevel() >= CodeGenOptLevel::Default)
+    addPass(createTPCReloadRename());
 }

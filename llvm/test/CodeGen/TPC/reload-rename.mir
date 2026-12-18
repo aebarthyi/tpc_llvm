@@ -1,0 +1,86 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpc-reload-rename -verify-machineinstrs %s -o - | FileCheck %s
+
+# A vector load from local memory (a spill reload) into the register the
+# instruction just before has finished with gets a register free since the
+# start of the block, with its use, so that the scheduler can move it up.
+
+# CHECK-LABEL: name: renamed
+# CHECK: $v3 = MULf32vvp killed $v2, $v1
+# CHECK-NEXT: $v5 = LD_L_Vvip 256, 0, undef $v5, $sprf_true, 0
+# CHECK-NEXT: $v4 = MULf32vvp killed $v5, killed $v3
+---
+name:            renamed
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $v0, $v1
+    $v2 = MULf32vvp $v0, $v1, 0, 0, undef $v2, $sprf_true, 0
+    $v3 = MULf32vvp killed $v2, $v1, 0, 0, undef $v3, $sprf_true, 0
+    $v2 = LD_L_Vvip 256, 0, undef $v2, $sprf_true, 0
+    $v4 = MULf32vvp killed $v2, killed $v3, 0, 0, undef $v4, $sprf_true, 0
+    FAKE_USE $v4, $v0, $v1
+    HALTs
+...
+
+# Nothing before the load names its register: it can move up already.
+
+# CHECK-LABEL: name: unpinned
+# CHECK: $v2 = LD_L_Vvip 256, 0, undef $v2, $sprf_true, 0
+# CHECK-NEXT: $v4 = MULf32vvp killed $v2, $v0
+---
+name:            unpinned
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $v0
+    $v2 = LD_L_Vvip 256, 0, undef $v2, $sprf_true, 0
+    $v4 = MULf32vvp killed $v2, $v0, 0, 0, undef $v4, $sprf_true, 0
+    FAKE_USE $v4, $v0
+    HALTs
+...
+
+# The loaded value leaves the block: its register is the successor's.
+
+# CHECK-LABEL: name: liveout
+# CHECK: $v0 = LD_L_Vvip 256, 0, undef $v0, $sprf_true, 0
+---
+name:            liveout
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $v0, $v1
+    $v3 = MULf32vvp killed $v0, $v1, 0, 0, undef $v3, $sprf_true, 0
+    $v0 = LD_L_Vvip 256, 0, undef $v0, $sprf_true, 0
+    $v4 = MULf32vvp $v0, killed $v3, 0, 0, undef $v4, $sprf_true, 0
+    JMPR_u %bb.1
+
+  bb.1:
+    liveins: $v0, $v4
+    FAKE_USE $v0, $v4
+    HALTs
+...
+
+# Copies, which issue in the VPU or the load slot, are many next to the VPU's
+# own work (2 to 4), and the load slot has room: the loads would take it from
+# them (kda_ck_solve). The block is left alone.
+
+# CHECK-LABEL: name: copies
+# CHECK: $v2 = LD_L_Vvip 256, 0, undef $v2, $sprf_true, 0
+# CHECK-NEXT: $v4 = MULf32vvp killed $v2, killed $v3
+---
+name:            copies
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $v0, $v1
+    $v6 = MOVvvp $v0, 0, undef $v6, $sprf_true, 0
+    $v7 = MOVvvp $v1, 0, undef $v7, $sprf_true, 0
+    $v2 = MULf32vvp $v6, $v7, 0, 0, undef $v2, $sprf_true, 0
+    $v3 = MULf32vvp killed $v2, $v1, 0, 0, undef $v3, $sprf_true, 0
+    $v2 = LD_L_Vvip 256, 0, undef $v2, $sprf_true, 0
+    $v4 = MULf32vvp killed $v2, killed $v3, 0, 0, undef $v4, $sprf_true, 0
+    $v4 = MULf32vvp killed $v4, killed $v6, 0, 0, undef $v4, $sprf_true, 0
+    FAKE_USE $v4, $v7, $v0, $v1
+    HALTs
+...

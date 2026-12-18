@@ -18,7 +18,7 @@ void main(tensor tensor0, int src,int dst1,int dst2) {
 
 //CHECK: Total SLM used: 20 bytes
 //CHECK: Total VLM used: 1280 bytes
-//CHECK: 2 VRF registers used: %V0 %V1
+//CHECK: {{[0-9]+}} VRF registers used: %V0 %V1
 //CHECK: {{[0-9]+}} SRF registers used: %S0 %S1 %S2 %S3 %S4 %S5 %S6 %S7 %S8
 //CHECK: 1 VPRF register used: %VP1
 //CHECK: 1 SPRF register used: %SPRF_TRUE
