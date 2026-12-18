@@ -3,7 +3,8 @@
 
   build   (local) compile every kernel in kernels/ with each compiler variant,
           run it on the TPC simulator, check that every variant's outputs equal
-          the reference's, and write a self-contained bundle directory
+          the reference's (and, for a kernel with a <kernel>.py, the outputs
+          that file computes), and write a self-contained bundle directory
   run     (on the Gaudi machine) run the bundle on the card with the Habana
           profiler, REPS times, and append one JSON line per run to
           <bundle>/results.jsonl
@@ -107,13 +108,101 @@ def unwritten(data, dtype, dt):
     return sum(data[i:i + size] == fill for i in range(0, len(data), size))
 
 
+# numpy dtype of each tensor dtype; bf16 and fp8 as their bits.
+NP_DTYPES = {"i8": "i1", "u8": "u1", "f8_152": "u1", "f8_143": "u1", "i16": "<i2", "u16": "<u2",
+             "bf16": "<u2", "f16": "<f2", "i32": "<i4", "u32": "<u4", "f32": "<f4"}
+
+
+def np_shape(t):
+    """numpy shape of a tensor: its dims reversed (dim 0 varies fastest), without
+    trailing 1s."""
+    dims = list(t.shape)
+    while len(dims) > 1 and dims[-1] == 1:
+        dims.pop()
+    return tuple(reversed(dims))
+
+
+def load_reference(path):
+    """A kernel's own reference, <kernel>.py next to it, or None. It defines
+    reference(inputs) -> the expected outputs: inputs and outputs are lists
+    with one numpy array per tensor, shaped by np_shape, in NP_DTYPES (the
+    outputs may be any array convertible to them). An output may come as
+    (array, tol) instead: then values within tol (absolute; a scalar or an
+    array) count as equal, else the bits must be. It may define
+    make_inputs(rng) -> the input arrays, rng a numpy Generator."""
+    py = path.with_suffix(".py")
+    if not py.exists():
+        return None
+    import importlib.util
+    if str(py.parent) not in sys.path:
+        sys.path.insert(0, str(py.parent))  # helpers next to it (kernels/mx/formats.py)
+    spec = importlib.util.spec_from_file_location(f"bench_ref_{py.stem}", py)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def as_values(a, dtype):
+    """float64 values of an output array (bf16 from its bits)."""
+    import numpy as np
+    if dtype == "bf16":
+        return (a.astype(np.uint32) << 16).view(np.float32).astype(np.float64)
+    return a.astype(np.float64)
+
+
+def reference_mismatch(k, expected, outs):
+    """None when the outputs match the reference's, else what differs."""
+    import numpy as np
+    for i, ((t, data), e) in enumerate(zip(outs, expected)):
+        tol = None
+        if isinstance(e, tuple):
+            e, tol = e
+        got = np.frombuffer(data, dtype=NP_DTYPES[t.dtype]).reshape(np_shape(t))
+        e = np.asarray(e)
+        if e.shape != got.shape:
+            return f"reference output {i} has shape {e.shape}, the tensor {got.shape}"
+        if tol is None:
+            bad = got != e.astype(got.dtype) if got.dtype.kind in "iu" else \
+                got.view(f"u{got.itemsize}") != e.astype(got.dtype).view(f"u{got.itemsize}")
+        else:
+            g, x = as_values(got, t.dtype), as_values(e.astype(got.dtype), t.dtype) \
+                if t.dtype == "bf16" else e.astype(np.float64)
+            bad = ~((np.abs(g - x) <= tol) | (np.isnan(g) & np.isnan(x)))
+        n = int(np.count_nonzero(bad))
+        if n:
+            j = np.unravel_index(int(np.argmax(bad)), bad.shape)
+            fmt = (lambda v: f"{v:#x}") if tol is None and got.dtype.kind in "iu" or t.dtype == "bf16" \
+                else (lambda v: f"{v!r}")
+            return (f"output {i} ({t.dtype}): {n}/{bad.size} elements differ from the reference, "
+                    f"first at {tuple(int(v) for v in reversed(j))}: {fmt(got[j])}, expected "
+                    f"{fmt(e.astype(got.dtype)[j])}")
+    return None
+
+
 def build_kernel(dt, k, variants, args, runner, env):
     d = args.out / k.id
     d.mkdir(parents=True, exist_ok=True)
     rng = random.Random(f"{args.seed}:{k.id}")
-    for i, t in enumerate(k.tensors):
-        if not t.is_output:
-            (d / f"in{i}.bin").write_bytes(dt.gen_input(t, rng))
+    ins = [i for i, t in enumerate(k.tensors) if not t.is_output]
+    if k.ref and hasattr(k.ref, "make_inputs"):
+        import numpy as np
+        seed = int(hashlib.sha256(f"{args.seed}:{k.id}".encode()).hexdigest()[:16], 16)
+        arrays = k.ref.make_inputs(np.random.default_rng(seed))
+        for i, a in zip(ins, arrays):
+            t = k.tensors[i]
+            data = np.ascontiguousarray(a, dtype=NP_DTYPES[t.dtype]).tobytes()
+            if len(data) != t.count * dt.DTYPES[t.dtype][0]:
+                fatal(f"{k.id}: make_inputs gave {len(data)} bytes for input {i}")
+            (d / f"in{i}.bin").write_bytes(data)
+    else:
+        for i in ins:
+            (d / f"in{i}.bin").write_bytes(dt.gen_input(k.tensors[i], rng))
+    expected = None
+    if k.ref:
+        import numpy as np
+        expected = k.ref.reference([
+            np.fromfile(d / f"in{i}.bin", dtype=NP_DTYPES[k.tensors[i].dtype])
+            .reshape(np_shape(k.tensors[i])) for i in ins])
     res, outs = {}, {}
     for name, cc, flags in variants:
         obj = d / f"{name}.o"
@@ -152,6 +241,11 @@ def build_kernel(dt, k, variants, args, runner, env):
                 if n:
                     r["error"] = (f"output {i}: {n} elements unwritten (the card fills them "
                                   "differently, so card and simulator outputs would differ)")
+        if expected is not None:
+            r["ref_checked"] = True
+            bad = reference_mismatch(k, expected, o)
+            if bad:
+                r["error"] = bad
         outs[name] = o
         res[name] = r
     ref = variants[0][0]
@@ -207,6 +301,7 @@ def cmd_build(args):
         fatal(f"no kernels for {args.arch}")
     for k in kernels:
         k.id = kernel_id(k.path)
+        k.ref = load_reference(k.path)
     if len({k.id for k in kernels}) != len(kernels):
         fatal("kernel names must be unique")
 
@@ -519,6 +614,11 @@ def print_report(b, markdown=False):
     print("x = reference time / variant time (> 1: the variant is faster); "
           "± = half the min-max range over reps; card/sim = reference card cycles / "
           "simulator cycles")
+    checked = [k for k in sim if any(x.get("ref_checked") for x in sim[k].values())]
+    if checked:
+        ok = [k for k in checked if not any("error" in x for x in sim[k].values())]
+        print(f"{len(checked)} kernels checked against their own reference (<kernel>.py): "
+              f"{len(ok)} with every variant matching")
     for n in notes:
         print("NOTE", n)
 

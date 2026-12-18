@@ -172,6 +172,7 @@ named `<category>/<name>`, and the report gives a geometric mean per category.
 | `ml/` | Inference kernels, many modeled on operations of DeepSeek-V3 and Qwen inference (vLLM, DeepSeek's reference code): RMSNorm with and without the fused residual add, LayerNorm, softmax, GELU, SwiGLU, RoPE, decode attention, MoE routing, FP8 quantization, int4 dequantization, causal conv1d. Eight more are taken unchanged from Apache-2.0 inference projects (1cat-vllm-gaudi, GaudiInfer): a Gated DeltaNet state commit, WY-form recurrence and gated RMSNorm with quantization, a linear-attention prefill, a unit lower-triangular inverse, a GEMV, an inverse-CDF sampler and a merge of sorted index lists. |
 | `hpc/` | Scientific workloads: 2-D and 3-D stencils, an FFT stage, an ODE integrator, Monte Carlo, N-body, Black-Scholes. |
 | `misc/` | Anything else, for now graphics: Mandelbrot, ray tracing, Game of Life, a plasma effect. |
+| `mx/` | The OCP microscaling formats of `tpc-mx.h` (e2m1fn, e4m3fn, e8m0fnu): casts both ways, MXFP4 and NVFP4 dequantization, MXFP4 quantization with the ceil (DeepSeek) and floor (OCP) scale rules, E4M3FN quantization with e8m0fnu scales, and an MXFP4 GEMV. Each is the analog of a kernel above in a native type (`general/cast_f32_bf16`, `ml/dequant_int4_f32`, `ml/fp8_quant_bf16`, `ml/control_gemv_f32`). `compat.h` compiles the library code into the kernel for Habana's compiler, which has no `tpc-mx.h`; `formats.py` is the Python reference of the formats. |
 
 ### Running
 
@@ -251,6 +252,17 @@ enough work for the reference to take at least ~20000 simulator cycles, and
 keep each tensor to a few MB, since the bundle is copied to the Gaudi machine.
 Write every output element. Name the code paths it exercises in the leading
 comment.
+
+A kernel whose result has an exact definition can also be checked against it:
+put `<name>.py` next to `<name>.c` with a function `reference(ins)` that takes
+the input tensors as numpy arrays (indexed in reverse order of the `// BENCH:`
+dimensions, trailing 1s dropped) and returns a list with one array per output,
+or an `(array, tolerance)` pair for an absolute tolerance. Elements are
+otherwise compared bit for bit, with NaN equal to NaN. An optional
+`make_inputs(rng)` replaces the `// BENCH:` input generation, for inputs that
+must reach particular values (rounding midpoints, specials). `build` runs the
+reference on the simulator's inputs and reports each variant that differs from
+it.
 
 ## Releases (`release/`)
 
