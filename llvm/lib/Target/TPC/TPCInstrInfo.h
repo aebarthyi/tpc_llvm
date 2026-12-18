@@ -142,6 +142,7 @@ public:
       DenseMap<Register, unsigned> &InstrIdxForVirtReg) const override;
   // Lower pseudo instructions after register allocation.
   bool expandPostRAPseudo(MachineInstr &MI) const override;
+  bool expandSpillOrPseudo(MachineInstr &MI) const;
 
   bool isProfitableToHoist(MachineInstr &MI) const override;
 

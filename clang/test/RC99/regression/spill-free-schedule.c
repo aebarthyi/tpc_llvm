@@ -51,10 +51,10 @@ void main(tensor in, tensor index, tensor out) {
   }
 }
 
-// CHECK:     shuffle
+// CHECK:     Loop Header
 // CHECK-NOT: ld_l_v
 // CHECK:     halt
 
-// OFF:       shuffle
+// OFF:       Loop Header
 // OFF:       ld_l_v
 // OFF:       halt

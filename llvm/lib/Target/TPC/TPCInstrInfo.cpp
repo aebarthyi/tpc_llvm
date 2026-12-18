@@ -812,7 +812,11 @@ storeRegToStackSlot(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
   FrameInfo.setStackID(FrameIndex, StackID);
   BuildMI(MBB, I, DL, get(StoreOpCode))
     .addFrameIndex(FrameIndex)
-    .addReg(SrcReg, getKillRegState(isKill));
+    .addReg(SrcReg, getKillRegState(isKill))
+    .addMemOperand(MF->getMachineMemOperand(
+        MachinePointerInfo::getFixedStack(*MF, FrameIndex),
+        MachineMemOperand::MOStore, FrameInfo.getObjectSize(FrameIndex),
+        FrameInfo.getObjectAlign(FrameIndex)));
 }
 
 void TPCInstrInfo::
@@ -863,7 +867,11 @@ loadRegFromStackSlot(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
 
   FrameInfo.setStackID(FrameIndex, StackID);
   BuildMI(MBB, I, DL, get(LoadOpCode), DestReg)
-      .addFrameIndex(FrameIndex);
+      .addFrameIndex(FrameIndex)
+      .addMemOperand(MF->getMachineMemOperand(
+          MachinePointerInfo::getFixedStack(*MF, FrameIndex),
+          MachineMemOperand::MOLoad, FrameInfo.getObjectSize(FrameIndex),
+          FrameInfo.getObjectAlign(FrameIndex)));
 }
 
 BitVector TPCInstrInfo::findAvailableReg(MachineInstr &MI, const TargetRegisterClass * RC) const {
@@ -898,7 +906,40 @@ BitVector TPCInstrInfo::findAvailableVRF(MachineInstr &MI) const {
   return findAvailableReg(MI, &TPC::VRFRegClass);
 }
 
+// A spill or a reload names its stack slot in a memory operand; the loads and
+// stores it becomes get that operand too. Without one, the scheduler after
+// register allocation kept every reload after every store, a store to a tensor
+// as well.
 bool TPCInstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+  switch (MI.getOpcode()) {
+  case TPC::SPILL_SRF_RESTORE: case TPC::SPILL_SPRF_RESTORE:
+  case TPC::SPILL_IRF_RESTORE: case TPC::SPILL_VPRF_RESTORE:
+  case TPC::SPILL_VRF_RESTORE: case TPC::SPILL_ZRF_RESTORE:
+  case TPC::SPILL_DRF_RESTORE: case TPC::SPILL_ARF_RESTORE:
+  case TPC::SPILL_SRF_SAVE: case TPC::SPILL_SPRF_SAVE:
+  case TPC::SPILL_IRF_SAVE: case TPC::SPILL_VPRF_SAVE:
+  case TPC::SPILL_VRF_SAVE: case TPC::SPILL_ZRF_SAVE:
+  case TPC::SPILL_DRF_SAVE: case TPC::SPILL_ARF_SAVE:
+    break;
+  default:
+    return expandSpillOrPseudo(MI);
+  }
+  if (MI.memoperands_empty())
+    return expandSpillOrPseudo(MI);
+  MachineBasicBlock &MBB = *MI.getParent();
+  SmallVector<MachineMemOperand *, 2> MMOs(MI.memoperands());
+  MachineInstr *Prev = MI.getPrevNode();
+  MachineBasicBlock::iterator Next = std::next(MI.getIterator());
+  if (!expandSpillOrPseudo(MI))
+    return false;
+  for (auto I = Prev ? std::next(Prev->getIterator()) : MBB.begin(); I != Next;
+       ++I)
+    if (I->mayLoadOrStore() && I->memoperands_empty())
+      I->setMemRefs(*MBB.getParent(), MMOs);
+  return true;
+}
+
+bool TPCInstrInfo::expandSpillOrPseudo(MachineInstr &MI) const {
   MachineBasicBlock &MBB = *MI.getParent();
   const TargetRegisterInfo &TRI = getRegisterInfo();
   DebugLoc DL = MI.getDebugLoc();

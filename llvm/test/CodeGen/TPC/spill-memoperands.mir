@@ -1,0 +1,22 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=postrapseudos -verify-machineinstrs %s -o - | FileCheck %s
+
+# The local memory load and store a vector spill and reload become name the
+# stack slot, as the pseudos did: without it the scheduler after register
+# allocation kept a reload after every store, a store to a tensor too.
+
+# CHECK-LABEL: name: spill
+# CHECK: ST_L_Vivp 256, killed $v0, 0, $sprf_true, 0 :: (store (s2048) into %stack.0, align 8)
+# CHECK: $v1 = LD_L_Vvip 256, 0, undef $v1, $sprf_true, 0 :: (load (s2048) from %stack.0, align 8)
+---
+name:            spill
+tracksRegLiveness: true
+stack:
+  - { id: 0, type: spill-slot, size: 256, alignment: 8 }
+body:             |
+  bb.0:
+    liveins: $v0
+    SPILL_VRF_SAVE 256, killed $v0 :: (store (s2048) into %stack.0, align 8)
+    $v1 = SPILL_VRF_RESTORE 256 :: (load (s2048) from %stack.0, align 8)
+    FAKE_USE $v1
+    HALTs
+...
