@@ -1,0 +1,31 @@
+// RUN: %tpc_clang -march=gaudi2 -fsyntax-only %s
+// RUN: not %tpc_clang -march=gaudi -fsyntax-only %s 2>&1 | FileCheck %s
+
+// tpc-mx.h, which tpc-special.h includes: the OCP microscaling formats
+// (e2m1fn, e8m0fnu, e4m3fn). Every function is declared on gaudi2 and on no
+// other target yet; tpc/bench/kernels/mx checks their results against a
+// Python reference of the formats.
+
+typedef __typeof__(convert_e2m1fn_to_f32) t0;
+typedef __typeof__(convert_e2m1fn_to_bf16) t1;
+typedef __typeof__(convert_e4m3fn_to_f32) t2;
+typedef __typeof__(convert_e4m3fn_to_bf16) t3;
+typedef __typeof__(convert_e8m0fnu_to_f32) t4;
+typedef __typeof__(convert_e8m0fnu_to_bf16) t5;
+typedef __typeof__(convert_f32_to_e2m1fn) t6;
+typedef __typeof__(convert_bf16_to_e2m1fn) t7;
+typedef __typeof__(convert_f32_to_e4m3fn) t8;
+typedef __typeof__(convert_bf16_to_e4m3fn) t9;
+typedef __typeof__(mx_absmax32_f32) t10;
+typedef __typeof__(mx_absmax32_bf16) t11;
+typedef __typeof__(mx_scale_ceil_f32) t12;
+typedef __typeof__(mx_scale_floor_f32) t13;
+typedef __typeof__(mx_scale_ceil_bf16) t14;
+typedef __typeof__(mx_scale_floor_bf16) t15;
+typedef __typeof__(mx_scale_reciprocal_f32) t16;
+typedef __typeof__(mx_scale_reciprocal_bf16) t17;
+typedef __typeof__(mx_expand_scales32) t18;
+
+void main() {}
+
+// CHECK: error: use of undeclared identifier 'convert_e2m1fn_to_f32'

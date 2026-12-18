@@ -2613,5 +2613,8 @@ inline float64 no_saturation_sigmoid_f32(float64 x)
 #include "tpc-math.h"
 #include "tpc-int64.h"
 
+// The fork's own functions, which Habana's library does not have.
+#include "tpc-mx.h"
+
 #endif // TPC_SPECIAL_FUNCS_INCLUDED
 #endif // TPC_SPECIAL_H_INCLUDED
