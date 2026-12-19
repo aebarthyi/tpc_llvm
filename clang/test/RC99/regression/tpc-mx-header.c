@@ -25,6 +25,12 @@ typedef __typeof__(mx_scale_floor_bf16) t15;
 typedef __typeof__(mx_scale_reciprocal_f32) t16;
 typedef __typeof__(mx_scale_reciprocal_bf16) t17;
 typedef __typeof__(mx_expand_scales32) t18;
+typedef __typeof__(mx_absmax32x4_bf16) t19;
+typedef __typeof__(mx_absmax128x2_bf16) t20;
+typedef __typeof__(mx_spread_i16) t21;
+typedef __typeof__(mx_spread_bf16) t22;
+typedef __typeof__(mx_collect32x4_i16) t23;
+typedef __typeof__(mx_order32x4_i16) t24;
 
 void main() {}
 

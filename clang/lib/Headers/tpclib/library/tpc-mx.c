@@ -233,6 +233,113 @@ __TPC_MX_FN bfloat128 mx_absmax32_bf16(bfloat128 x) {
   return as_bfloat128(a);
 }
 
+// The shuffle control by which a 16-bit element takes lane s (0-31) of its
+// dual group, in both bytes as Habana's maps have it: the source element in
+// its group (bits 0-3), the source group (bit 5) and 0x80 to write. Measured
+// on the gaudi2 simulator: each byte of the element takes its own byte of
+// the source element; the low byte's bit 7 alone decides the write; and a
+// lane takes its source group from the control of lane 16 g + e (g its own
+// group, e its source element), not from its own, so lanes left as they are
+// must carry the group bit too.
+//
+// 0x80 is or-ed in after the shift: instcombine makes (v << 8) + v a
+// multiplication, whose 16-bit form saturates (TPC lowers it as Habana's
+// compiler does), and the or keeps bit 7 known, by which the compiler drops
+// the income of a shuffle that writes every lane.
+__TPC_MX_FN ushort128 __tpc_mx_control16(ushort128 s) {
+  const ushort128 v = (s & 15) | ((s & 16) << 1);
+  return ((v << 8) + v) | 0x8080;
+}
+
+// Lane i of each dual group takes lane i ^ k.
+__TPC_MX_FN uchar256 __tpc_mx_xor_control16(unsigned short k) {
+  return as_uchar256(__tpc_mx_control16((read_lane_id_2b_b() & 31) ^ k));
+}
+
+#define __TPC_MX_MAX_XOR16(a, k)                                               \
+  a = v_u16_max_b(a, v_u16_shuffle_b(a, __tpc_mx_xor_control16(k), 0, a, 1, 0))
+
+// The blocks of four vectors reduced in one: a step on each vector, the two
+// pairs merged by lane parity (lane i keeps x_(i & 1) of its pair), a step
+// on each pair, merged by bit 1, and the last three steps once.
+__TPC_MX_FN bfloat128 mx_absmax32x4_bf16(bfloat128 x0, bfloat128 x1, bfloat128 x2, bfloat128 x3) {
+  const ushort128 lane = read_lane_id_2b_b();
+  ushort128 a0 = as_ushort128(x0) & 0x7fff;
+  ushort128 a1 = as_ushort128(x1) & 0x7fff;
+  ushort128 a2 = as_ushort128(x2) & 0x7fff;
+  ushort128 a3 = as_ushort128(x3) & 0x7fff;
+  __TPC_MX_MAX_XOR16(a0, 1);
+  __TPC_MX_MAX_XOR16(a1, 1);
+  __TPC_MX_MAX_XOR16(a2, 1);
+  __TPC_MX_MAX_XOR16(a3, 1);
+  ushort128 a01 = v_u16_sel_eq_u16_b(lane & 1, 0, a0, a1);
+  ushort128 a23 = v_u16_sel_eq_u16_b(lane & 1, 0, a2, a3);
+  __TPC_MX_MAX_XOR16(a01, 2);
+  __TPC_MX_MAX_XOR16(a23, 2);
+  ushort128 a = v_u16_sel_eq_u16_b(lane & 2, 0, a01, a23);
+  __TPC_MX_MAX_XOR16(a, 4);
+  __TPC_MX_MAX_XOR16(a, 8);
+  __TPC_MX_MAX_XOR16(a, 16);
+  return as_bfloat128(a);
+}
+// The two blocks of 128 of two vectors (DeepSeek's 1 x 128 activation
+// groups) in one: a step on each, merged by lane parity, four more steps in
+// the dual group and two dual group swaps.
+__TPC_MX_FN bfloat128 mx_absmax128x2_bf16(bfloat128 x0, bfloat128 x1) {
+  const ushort128 lane = read_lane_id_2b_b();
+  ushort128 a0 = as_ushort128(x0) & 0x7fff;
+  ushort128 a1 = as_ushort128(x1) & 0x7fff;
+  __TPC_MX_MAX_XOR16(a0, 1);
+  __TPC_MX_MAX_XOR16(a1, 1);
+  ushort128 a = v_u16_sel_eq_u16_b(lane & 1, 0, a0, a1);
+  __TPC_MX_MAX_XOR16(a, 2);
+  __TPC_MX_MAX_XOR16(a, 4);
+  __TPC_MX_MAX_XOR16(a, 8);
+  __TPC_MX_MAX_XOR16(a, 16);
+  a = v_u16_max_b(a, v_u16_mov_dual_group_all_b(a, 0xFFFFFFFF, 1, 0, 3, 2, MkWrA(3, 3, 3, 3), a, 1, 0));
+  a = v_u16_max_b(a, v_u16_mov_dual_group_all_b(a, 0xFFFFFFFF, 2, 3, 0, 1, MkWrA(3, 3, 3, 3), a, 1, 0));
+  return as_bfloat128(a);
+}
+#undef __TPC_MX_MAX_XOR16
+
+// Lane j of each dual group in every lane of it.
+__TPC_MX_FN short128 mx_spread_i16(short128 m, int j) {
+  return v_i16_shuffle_b(m, (uchar256)(unsigned char)(j | 0x80), 0, m, 1, 0);
+}
+
+__TPC_MX_FN bfloat128 mx_spread_bf16(bfloat128 m, int j) {
+  return v_bf16_shuffle_b(m, (uchar256)(unsigned char)(j | 0x80), 0, m, 1, 0);
+}
+
+// The 16 values of an x4 vector (block d of x(j) in lanes j, j + 4, ... of
+// dual group d) into lanes 4 n + j of each dual group of acc, n = 0..7: one
+// select. Lane 4 n + j of dual group d then holds block 16 n + 4 j + d.
+__TPC_MX_FN short128 mx_collect32x4_i16(short128 acc, short128 m, int n) {
+  const short128 group = as_short128((read_lane_id_2b_b() & 31) >> 2);
+  return v_i16_sel_eq_i16_b(group, (short)n, m, acc);
+}
+
+// Lane L of the result takes lane L / 4 of dual group L % 4 of acc: block
+// order. Three dual group rotations, and a shuffle from each into the lanes
+// whose source dual group the rotation brought; the other lanes keep their
+// value (bit 7 clear) and the group bit. Dual groups 0 and 1 take from group
+// 0 of their source, 2 and 3 from group 1.
+__TPC_MX_FN short128 mx_order32x4_i16(short128 acc) {
+  const ushort128 lane = read_lane_id_2b_b();
+  const ushort128 t = lane >> 5;
+  const ushort128 c = __tpc_mx_control16(((lane & 31) >> 2) + (t << 3));
+  const ushort128 r = ((lane & 3) - t) & 3;
+  const ushort128 keep = c & 0x7f7f;
+  const short128 c1 = v_i16_mov_dual_group_all_b(acc, 0xFFFFFFFF, 1, 2, 3, 0, MkWrA(3, 3, 3, 3), acc, 1, 0);
+  const short128 c2 = v_i16_mov_dual_group_all_b(acc, 0xFFFFFFFF, 2, 3, 0, 1, MkWrA(3, 3, 3, 3), acc, 1, 0);
+  const short128 c3 = v_i16_mov_dual_group_all_b(acc, 0xFFFFFFFF, 3, 0, 1, 2, MkWrA(3, 3, 3, 3), acc, 1, 0);
+  short128 o = 0;
+  o = v_i16_shuffle_b(acc, as_uchar256(v_u16_sel_eq_u16_b(r, 0, c, keep)), 0, o, 1, 0);
+  o = v_i16_shuffle_b(c1, as_uchar256(v_u16_sel_eq_u16_b(r, 1, c, keep)), 0, o, 1, 0);
+  o = v_i16_shuffle_b(c2, as_uchar256(v_u16_sel_eq_u16_b(r, 2, c, keep)), 0, o, 1, 0);
+  return v_i16_shuffle_b(c3, as_uchar256(v_u16_sel_eq_u16_b(r, 3, c, keep)), 0, o, 1, 0);
+}
+
 // The ceiling rule on the bits: amax = m_a 2^e_a and max = m_M 2^e_M with
 // m in [1, 2); the smallest k with max 2^k >= amax is e_a - e_M, plus one
 // when m_a > m_M.

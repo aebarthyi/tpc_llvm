@@ -60,6 +60,28 @@ uchar256 convert_bf16_to_e4m3fn(bfloat256 x);
 float64 mx_absmax32_f32(float64 x);
 bfloat128 mx_absmax32_bf16(bfloat128 x);
 
+// Several vectors' blocks reduced in one, in fewer operations than one
+// reduction each; the scale codes and reciprocals of all the blocks are then
+// computed once, on the result.
+//   mx_absmax32x4_bf16   the 16 blocks of 32 of four vectors (25 operations
+//                        against 44): lane i of dual group d holds the
+//                        largest magnitude of block d of x(i & 3)
+//   mx_absmax128x2_bf16  two vectors as one block each, as DeepSeek's 1 x 128
+//                        activation groups: lane i holds max |x(i & 1)|
+// mx_spread_*(m, j) puts lane j of each dual group in every lane of it: x(j)'s
+// values back, each block's in all the lanes of its block.
+bfloat128 mx_absmax32x4_bf16(bfloat128 x0, bfloat128 x1, bfloat128 x2, bfloat128 x3);
+bfloat128 mx_absmax128x2_bf16(bfloat128 x0, bfloat128 x1);
+short128 mx_spread_i16(short128 m, int j);
+bfloat128 mx_spread_bf16(bfloat128 m, int j);
+
+// Up to 128 per-block values (scale codes) of x4 vectors in block order:
+// acc = mx_collect32x4_i16(acc, m, n) for the n-th x4 vector, n = 0..7 (its
+// blocks are 16 n to 16 n + 15), then lane b of mx_order32x4_i16(acc) holds
+// block b.
+short128 mx_collect32x4_i16(short128 acc, short128 m, int n);
+short128 mx_order32x4_i16(short128 acc);
+
 // e8m0fnu scale codes from block maxima amax >= 0 (as from mx_absmax32_*),
 // one per lane:
 //   mx_scale_ceil_*   2^ceil(log2(amax / max)), the smallest power of two
