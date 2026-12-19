@@ -841,6 +841,14 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   // would only pay for its check.
   if (MaxTripCount && *MaxTripCount < int64_t(2 * Stages))
     Use = false;
+  // Nor one whose iterations, as many as it can run, take less time as it
+  // is than the kernel's with the prologue and epilogue, about Stages - 1
+  // intervals more (deepseek_v41_expert_probe_read: at most 4 iterations, 40
+  // cycles each as is, interval 35 with 2 stages: 5080 cycles against 4152).
+  if (MaxTripCount &&
+      double(*MaxTripCount + Stages - 1) * Pipelined >=
+          double(*MaxTripCount) * Rolled)
+    Use = false;
   // A loop over the items an earlier loop selected runs a few times, often
   // once or twice (moe_combine_p: a token's local experts), and pays the
   // check, prologue and epilogue on each entry: 29308 cycles against 26076.
