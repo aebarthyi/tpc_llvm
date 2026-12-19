@@ -4581,13 +4581,19 @@ TPCTargetLowering::extend_8_to_32(SDValue Op, SelectionDAG &DAG,
 
 SmallVector<SDValue, 4>
 TPCTargetLowering::Extend_8_to_32(EVT ResultVT, SDValue Src, SelectionDAG &DAG,
-                                  const SDLoc &DL, unsigned DataType) const {
+                                  const SDLoc &DL, unsigned DataType,
+                                  bool ZeroExtend) const {
   auto SrcType = Src.getValueType();
   SmallVector<SDValue, 4> ExtArg;
   const FeatureBitset &Features = Subtarget->getFeatureBits();
 
  if (Features[TPC::FeatureGen2Plus] || Features[TPC::FeatureGen2BPlus]) {
-    EVT IncomeType = MVT::v256i8;
+    // UNPACK writes every fourth byte and keeps the others from its income.
+    // When no convert follows, the result is the zero extension only if the
+    // income is zero; otherwise the convert reads only the unpacked bytes
+    // (lane 0 of each 32-bit lane), as in Extend_8_to_16.
+    SDValue Income = ZeroExtend ? DAG.getConstant(0, DL, MVT::v256i8)
+                                : DAG.getUNDEF(SrcType);
     // unpack-1
     SmallVector<SDValue, 8> Ops1(6);
     Ops1[0] = Src;                                           // Source.
@@ -4596,7 +4602,7 @@ TPCTargetLowering::Extend_8_to_32(EVT ResultVT, SDValue Src, SelectionDAG &DAG,
     // e_every_forth_element, e_lower_half_group);
     Ops1[2] =
         DAG.getTargetConstant(TPCII::SW_STRIDE_4, DL, MVT::i32); // Switch.
-    Ops1[3] = DAG.getConstant(0, DL, IncomeType);                // Income.
+    Ops1[3] = Income;                                // Income.
     Ops1[4] = DAG.getRegister(TPC::SPRF_TRUE, MVT::i1);                // Predicate.
     Ops1[5] = DAG.getTargetConstant(0, DL, MVT::i1);             // Polarity.
     MachineSDNode *Node1 = DAG.getMachineNode(TPC::UNPACKp, DL, SrcType, Ops1);
@@ -4613,7 +4619,7 @@ TPCTargetLowering::Extend_8_to_32(EVT ResultVT, SDValue Src, SelectionDAG &DAG,
     Ops2[2] = DAG.getTargetConstant((TPCII::SW_STRIDE_4 | // Switch
                                      TPCII::SW_GROUP_HALF_1),
                                     DL, MVT::i32);
-    Ops2[3] = DAG.getConstant(0, DL, IncomeType);    // Income.
+    Ops2[3] = Income;                                // Income.
     Ops2[4] = DAG.getRegister(TPC::SPRF_TRUE, MVT::i1);    // Predicate.
     Ops2[5] = DAG.getTargetConstant(0, DL, MVT::i1); // Polarity.
     MachineSDNode *Node2 = DAG.getMachineNode(TPC::UNPACKp, DL, SrcType, Ops2);
@@ -4630,10 +4636,7 @@ TPCTargetLowering::Extend_8_to_32(EVT ResultVT, SDValue Src, SelectionDAG &DAG,
     Ops3[2] = DAG.getTargetConstant((TPCII::SW_GROUP_1 | // Switch
                                      TPCII::SW_STRIDE_4),
                                     DL, MVT::i32);
-    if (ResultVT.isFloatingPoint()) 
-      Ops3[3] = DAG.getConstantFP(0.0, DL, ResultVT); // Income.
-    else
-      Ops3[3] = DAG.getConstant(0, DL, ResultVT);      // Income.
+    Ops3[3] = Income;                                // Income.
     Ops3[4] = DAG.getRegister(TPC::SPRF_TRUE, MVT::i1);    // Predicate.
     Ops3[5] = DAG.getTargetConstant(0, DL, MVT::i1); // Polarity.
     MachineSDNode *Node3 = DAG.getMachineNode(TPC::UNPACKp, DL, SrcType, Ops3);
@@ -4651,7 +4654,7 @@ TPCTargetLowering::Extend_8_to_32(EVT ResultVT, SDValue Src, SelectionDAG &DAG,
         DAG.getTargetConstant((TPCII::SW_GROUP_1 | // Switch
                                TPCII::SW_STRIDE_4 | TPCII::SW_GROUP_HALF_1),
                               DL, MVT::i32);
-    Ops4[3] = DAG.getConstant(0, DL, IncomeType);    // Income.
+    Ops4[3] = Income;                                // Income.
     Ops4[4] = DAG.getRegister(TPC::SPRF_TRUE, MVT::i1);    // Predicate.
     Ops4[5] = DAG.getTargetConstant(0, DL, MVT::i1); // Polarity.
     MachineSDNode *Node4 = DAG.getMachineNode(TPC::UNPACKp, DL, SrcType, Ops4);
@@ -7729,7 +7732,8 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
         assert(DestElBitsize == 32 && SrcElBitsize == 8);
         EVT qVT = getQuarterEVT(DestVT);
         SmallVector<SDValue, 4> ExtArg;
-        ExtArg = Extend_8_to_32(SrcVT, Source, DAG, DL, DataTypeVal);
+        ExtArg = Extend_8_to_32(SrcVT, Source, DAG, DL, DataTypeVal,
+                                SrcIsUnsigned && DestIsUnsigned);
         SDValue conv0, conv1, conv2, conv3;
         if (SrcIsUnsigned && DestIsUnsigned) {
           conv0 = DAG.getNode(ISD::BITCAST, DL, qVT, ExtArg[0]);

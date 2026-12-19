@@ -286,7 +286,8 @@ namespace llvm {
                                   const SDLoc &DL, unsigned DataType,
                                   bool ZeroExtend) const;
     SmallVector<SDValue, 4> Extend_8_to_32(EVT ResultVT, SDValue Src, SelectionDAG &DAG,
-                                      const SDLoc &DL, unsigned DataType) const;
+                                      const SDLoc &DL, unsigned DataType,
+                                      bool ZeroExtend) const;
 
     SDValue QVTranspose0213(SDValue Source, SelectionDAG &DAG,
                             const SDLoc &DL) const;
