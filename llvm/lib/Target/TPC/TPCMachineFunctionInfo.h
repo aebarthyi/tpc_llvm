@@ -54,6 +54,10 @@ private:
   SmallVector<UncarriedCoordinate, 4> Uncarried;
   /// The loops the MachinePipeliner pipelines.
   SmallPtrSet<const MachineBasicBlock *, 4> Pipelined;
+  /// A word of scalar local memory that keeps a borrowed scalar register while
+  /// an IRF register is spilled or reloaded (TPCInstrInfo.cpp), -1 until one
+  /// is needed.
+  int BorrowSlot = -1;
 
 public:
   TPCMachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
@@ -78,6 +82,8 @@ public:
   bool isPipelined(const MachineBasicBlock *MBB) const {
     return Pipelined.contains(MBB);
   }
+  int getBorrowSlot() const { return BorrowSlot; }
+  void setBorrowSlot(int FI) { BorrowSlot = FI; }
 };
 
 } // namespace llvm

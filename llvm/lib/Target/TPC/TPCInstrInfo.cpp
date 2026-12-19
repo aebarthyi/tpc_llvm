@@ -15,6 +15,8 @@
 #include "MCTargetDesc/InstructionDB.h"
 #include "MCTargetDesc/TPCMCInstrInfo.h"
 #include "MCTargetDesc/TPCMCTargetDesc.h"
+#include "TPCFrameLowering.h"
+#include "TPCMachineFunctionInfo.h"
 #include "TPCMachineScheduler.h"
 #include "TPCSubtarget.h"
 #include "TPCTargetMachine.h"
@@ -906,6 +908,80 @@ BitVector TPCInstrInfo::findAvailableVRF(MachineInstr &MI) const {
   return findAvailableReg(MI, &TPC::VRFRegClass);
 }
 
+// An IRF register moves to or from local memory one dimension at a time,
+// through scalar registers: up to 5 free ones, used in turn. With none free,
+// one is borrowed and its value waits in a word of scalar local memory, one
+// per function (a kernel unrolled 256 times, its coordinates and scalars all
+// live, left none: difftest shuffle_splat_control). Returns the borrowed
+// register, or 0, and the frame index of its word in BorrowFI.
+static Register getIRFSpillRegs(const TPCInstrInfo &TII, MachineInstr &MI,
+                                unsigned (&SRegs)[5], int &BorrowFI) {
+  BitVector Available = TII.findAvailableSRF(MI);
+  int Found = 0;
+  for (int Reg = Available.find_first(); Reg != -1 && Found < 5;
+       Reg = Available.find_next(Reg))
+    SRegs[Found++] = Reg;
+  Register Borrowed;
+  if (Found == 0) {
+    MachineFunction &MF = *MI.getMF();
+    BitVector Allocatable = TII.getRegisterInfo().getAllocatableSet(
+        MF, &TPC::SRFRegClass);
+    for (const MachineOperand &MO : MI.operands())
+      if (MO.isReg() && MO.getReg().isPhysical())
+        Allocatable.reset(MO.getReg());
+    int Reg = Allocatable.find_first();
+    if (Reg == -1)
+      report_fatal_error("no scalar register to spill an IRF register");
+    Borrowed = Reg;
+    SRegs[Found++] = Reg;
+    auto *FuncInfo = MF.getInfo<TPCMachineFunctionInfo>();
+    MachineFrameInfo &MFI = MF.getFrameInfo();
+    int FI = FuncInfo->getBorrowSlot();
+    if (FI < 0) {
+      FI = MFI.CreateSpillStackObject(4, Align(4));
+      MFI.setStackID(FI, TPCStackID::SLM_SPILL);
+      FuncInfo->setBorrowSlot(FI);
+    }
+    BorrowFI = FI;
+  }
+  // Each register is dead after the st_l or set_indx that reads it.
+  for (int k = Found; k < 5; k++)
+    SRegs[k] = SRegs[k - Found];
+  return Borrowed;
+}
+
+// Keeps Borrowed in its word before MI (Save) or takes it back after the
+// instructions inserted before MI.
+static void moveBorrowed(const TPCInstrInfo &TII, MachineInstr &MI,
+                         Register Borrowed, int FI, bool Save) {
+  MachineBasicBlock &MBB = *MI.getParent();
+  MachineFunction &MF = *MBB.getParent();
+  const DebugLoc &DL = MI.getDebugLoc();
+  auto &FL = *const_cast<TPCFrameLowering *>(
+      MF.getSubtarget<TPCSubtarget>().getFrameLowering());
+  const unsigned Offset = FL.getSpillObject(FI, &TPC::SRFRegClass, MF, 4);
+  MachineMemOperand *MMO = MF.getMachineMemOperand(
+      MachinePointerInfo::getFixedStack(MF, FI),
+      Save ? MachineMemOperand::MOStore : MachineMemOperand::MOLoad, 4,
+      Align(4));
+  if (Save)
+    BuildMI(MBB, MI, DL, TII.get(TPC::ST_Lisp))
+        .addImm(Offset)
+        .addReg(Borrowed, RegState::Kill)
+        .addImm(0)
+        .addReg(TPC::SPRF_TRUE)
+        .addImm(0)
+        .addMemOperand(MMO);
+  else
+    BuildMI(MBB, MI, DL, TII.get(TPC::LD_Lsip), Borrowed)
+        .addImm(Offset)
+        .addImm(0)
+        .addReg(Borrowed, RegState::Undef)
+        .addReg(TPC::SPRF_TRUE)
+        .addImm(0)
+        .addMemOperand(MMO);
+}
+
 // A spill or a reload names its stack slot in a memory operand; the loads and
 // stores it becomes get that operand too. Without one, the scheduler after
 // register allocation kept every reload after every store, a store to a tensor
@@ -974,24 +1050,11 @@ bool TPCInstrInfo::expandSpillOrPseudo(MachineInstr &MI) const {
     return true;
   }
   case TPC::SPILL_IRF_RESTORE: {
-    BitVector Available = findAvailableSRF(MI);
-    int regsFound = 0;
     unsigned sRegs[5];
-    for (int i=0; i<5; i++) {
-      signed Reg = Available.find_first();
-      if (Reg != -1) {
-        sRegs[i] = Reg;
-        Available.reset(Reg);
-        regsFound++;
-      }
-    }
-    if (regsFound == 0)
-      report_fatal_error("no free scalar register to reload an IRF register");
-    // With fewer than 5 free registers they are reused: each one is dead after
-    // its set_indx. Every dimension is reloaded, whatever the number found.
-    for (int k = regsFound; k < 5; k++) {
-      sRegs[k] = sRegs[k-regsFound];
-    }
+    int BorrowFI = -1;
+    Register Borrowed = getIRFSpillRegs(*this, MI, sRegs, BorrowFI);
+    if (Borrowed)
+      moveBorrowed(*this, MI, Borrowed, BorrowFI, true);
     unsigned DestReg = MI.getOperand(0).getReg();
     unsigned Offset = MI.getOperand(1).getImm();
     for (int k = 0; k < 5; k++) {
@@ -1009,6 +1072,8 @@ bool TPCInstrInfo::expandSpillOrPseudo(MachineInstr &MI) const {
           .addReg(TPC::SPRF_TRUE)
           .addImm(0);
     }
+    if (Borrowed)
+      moveBorrowed(*this, MI, Borrowed, BorrowFI, false);
     MBB.erase(MI);
     return true;
   }
@@ -1275,24 +1340,11 @@ bool TPCInstrInfo::expandSpillOrPseudo(MachineInstr &MI) const {
     return true;
   }
   case TPC::SPILL_IRF_SAVE: {
-    BitVector Available = findAvailableSRF(MI);
-    int regsFound = 0;
     unsigned sRegs[5];
-    for (int i=0; i<5; i++) {
-      signed Reg = Available.find_first();
-      if (Reg != -1) {
-        sRegs[i] = Reg;
-        Available.reset(Reg);
-        regsFound++;
-      }
-    }
-    if (regsFound == 0)
-      report_fatal_error("no free scalar register to spill an IRF register");
-    // With fewer than 5 free registers they are reused: each one is dead after
-    // its st_l. Every dimension is stored, whatever the number found.
-    for (int k = regsFound; k < 5; k++) {
-      sRegs[k] = sRegs[k-regsFound];
-    }
+    int BorrowFI = -1;
+    Register Borrowed = getIRFSpillRegs(*this, MI, sRegs, BorrowFI);
+    if (Borrowed)
+      moveBorrowed(*this, MI, Borrowed, BorrowFI, true);
     unsigned Offset = MI.getOperand(0).getImm();
     for (int k = 0; k < 5; k++) {
       BuildMI(MBB, MI, DL, get(TPC::MOV_IRF_DIM), sRegs[k])
@@ -1309,6 +1361,8 @@ bool TPCInstrInfo::expandSpillOrPseudo(MachineInstr &MI) const {
           .addReg(TPC::SPRF_TRUE)
           .addImm(0);
     }
+    if (Borrowed)
+      moveBorrowed(*this, MI, Borrowed, BorrowFI, false);
     MBB.erase(MI);
     return true;
   }

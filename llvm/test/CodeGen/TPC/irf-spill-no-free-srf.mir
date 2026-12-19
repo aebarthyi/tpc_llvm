@@ -1,0 +1,47 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=postrapseudos %s -o - | FileCheck %s
+
+# An IRF register is spilled and reloaded through a scalar register. With every
+# scalar register live, one is borrowed: its value waits in a word of scalar
+# local memory (one per function, its own stack object) while it carries the
+# dimensions, and comes back after. The compiler stopped with "no free scalar
+# register to spill an IRF register" (difftest shuffle_splat_control, 256
+# unrolled iterations, once the income of a shuffle that writes every lane was
+# left undefined).
+
+---
+name:            main
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $i1, $s0, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $s9, $s10, $s11, $s12, $s13, $s14, $s15, $s16, $s17, $s18, $s19, $s20, $s21, $s22, $s23, $s24, $s25, $s26, $s27, $s28, $s29, $s30, $s31
+    SPILL_IRF_SAVE 64, killed $i1
+    $i2 = SPILL_IRF_RESTORE 64
+    FAKE_USE $i2, $s0, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s8, $s9, $s10, $s11, $s12, $s13, $s14, $s15, $s16, $s17, $s18, $s19, $s20, $s21, $s22, $s23, $s24, $s25, $s26, $s27, $s28, $s29, $s30, $s31
+    HALTs
+...
+
+# CHECK:      ST_Lisp [[W:[0-9]+]], killed $s0, 0, $sprf_true, 0 :: (store (s32) into %stack.[[FI:[0-9]+]])
+# CHECK-NEXT: $s0 = MOV_IRF_DIM $i1, 0, 0, undef $s0
+# CHECK-NEXT: ST_Lisp 64, killed $s0
+# CHECK-NEXT: $s0 = MOV_IRF_DIM $i1, 1, 0, undef $s0
+# CHECK-NEXT: ST_Lisp 68, killed $s0
+# CHECK-NEXT: $s0 = MOV_IRF_DIM $i1, 2, 0, undef $s0
+# CHECK-NEXT: ST_Lisp 72, killed $s0
+# CHECK-NEXT: $s0 = MOV_IRF_DIM $i1, 3, 0, undef $s0
+# CHECK-NEXT: ST_Lisp 76, killed $s0
+# CHECK-NEXT: $s0 = MOV_IRF_DIM $i1, 4, 0, undef $s0
+# CHECK-NEXT: ST_Lisp 80, killed $s0
+# CHECK-NEXT: $s0 = LD_Lsip [[W]], 0, undef $s0, $sprf_true, 0 :: (load (s32) from %stack.[[FI]])
+# CHECK-NEXT: ST_Lisp [[W]], killed $s0, 0, $sprf_true, 0 :: (store (s32) into %stack.[[FI]])
+# CHECK-NEXT: $s0 = LD_Lsip 64, 0, undef $s0
+# CHECK-NEXT: $i2 = SET_INDX_spu_rp undef $i2, killed $s0, 1, 0
+# CHECK-NEXT: $s0 = LD_Lsip 68, 0, undef $s0
+# CHECK-NEXT: $i2 = SET_INDX_spu_rp $i2, killed $s0, 2, 0
+# CHECK-NEXT: $s0 = LD_Lsip 72, 0, undef $s0
+# CHECK-NEXT: $i2 = SET_INDX_spu_rp $i2, killed $s0, 4, 0
+# CHECK-NEXT: $s0 = LD_Lsip 76, 0, undef $s0
+# CHECK-NEXT: $i2 = SET_INDX_spu_rp $i2, killed $s0, 8, 0
+# CHECK-NEXT: $s0 = LD_Lsip 80, 0, undef $s0
+# CHECK-NEXT: $i2 = SET_INDX_spu_rp $i2, killed $s0, 16, 0
+# CHECK-NEXT: $s0 = LD_Lsip [[W]], 0, undef $s0, $sprf_true, 0 :: (load (s32) from %stack.[[FI]])
+# CHECK-NEXT: FAKE_USE
