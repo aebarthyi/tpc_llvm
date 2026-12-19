@@ -24,6 +24,8 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/KnownBits.h"
+#include "llvm/Transforms/InstCombine/InstCombiner.h"
 
 using namespace llvm;
 
@@ -1284,4 +1286,36 @@ bool TPCTTIImpl::getOpcodeSlot(
     Success = true;
   }
   return Success;
+}
+
+// SHUFFLE keeps the income in the lanes whose control byte has bit 7 clear,
+// MOV_DUAL_GROUP ALL in the bytes and groups it does not write. When every
+// lane is active and written (the known bits of a shuffle control set bit 7
+// in every byte; a move enables every byte and both groups of every dual
+// group, MkWrA(3, 3, 3, 3), and nothing else), the income is never seen:
+// make it poison, so that the register allocator need not copy a live value
+// into the destination first.
+std::optional<Instruction *>
+TPCTTIImpl::instCombineIntrinsic(InstCombiner &IC, IntrinsicInst &II) const {
+  const Intrinsic::ID ID = II.getIntrinsicID();
+  if (ID != Intrinsic::tpc_shuffle && ID != Intrinsic::tpc_mov_dual_group_all)
+    return std::nullopt;
+  Value *Income = II.getArgOperand(4);
+  auto *Switches = dyn_cast<ConstantInt>(II.getArgOperand(3));
+  auto *Pred = dyn_cast<ConstantInt>(II.getArgOperand(5));
+  auto *Polarity = dyn_cast<ConstantInt>(II.getArgOperand(6));
+  if (isa<UndefValue>(Income) || !Switches || !Pred || !Pred->isOne() ||
+      !Polarity || !Polarity->isZero())
+    return std::nullopt;
+  if (ID == Intrinsic::tpc_shuffle) {
+    if (!Switches->isZero() ||
+        !IC.computeKnownBits(II.getArgOperand(1), &II).One[7])
+      return std::nullopt;
+  } else {
+    auto *ByteEn = dyn_cast<ConstantInt>(II.getArgOperand(1));
+    if (!ByteEn || !ByteEn->isAllOnesValue() ||
+        Switches->getZExtValue() != 0xff0000)
+      return std::nullopt;
+  }
+  return IC.replaceOperand(II, 4, PoisonValue::get(Income->getType()));
 }

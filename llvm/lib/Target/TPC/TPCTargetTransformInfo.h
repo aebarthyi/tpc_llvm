@@ -84,6 +84,9 @@ public:
                                      ArrayRef<const Value *> Operands,
                                      TTI::TargetCostKind CostKind) const override;
   InstructionCost getInstructionLatency(const Instruction *I) const;
+
+  std::optional<Instruction *>
+  instCombineIntrinsic(InstCombiner &IC, IntrinsicInst &II) const override;
   InstructionCost getIntrinsicInstrCost(const IntrinsicCostAttributes &ICA,
                                         TTI::TargetCostKind CostKind) const override;
   int getIntrinsicInstrCost(Intrinsic::ID ID, Type *RetTy,
