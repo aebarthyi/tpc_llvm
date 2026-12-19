@@ -19,6 +19,44 @@
 
 /////////////////////////////////// DECODING //////////////////////////////////////////////////////
 
+// Element order. A conversion of 8-bit elements to 32-bit ones without
+// SW_LINEAR is one instruction, and puts byte 4 l + q of its source in lane l
+// of vector q; to 16-bit ones, byte 2 l + q. With SW_LINEAR it also takes 4
+// UNPACKs and 8 dual group moves (2 and 6 to 16 bits), unless its source is a
+// load. Moving byte 64 q + l to 4 l + q first costs three dual group rotations
+// and four shuffles (__tpc_mx_order32), 128 q + l to 2 l + q two moves and two
+// shuffles (__tpc_mx_order16). Each shuffle reads one group of its dual group
+// in every lane, written or not (see __tpc_mx_control16).
+#define __TPC_MX_WR_ALL MkWrA(3, 3, 3, 3)
+
+__TPC_MX_FN uchar256 __tpc_mx_order32(uchar256 x) {
+  const uchar256 p = read_lane_id_1b_b();
+  const uchar256 d = p >> 6;
+  // Byte 4 j + q of dual group d is byte l = 16 d + j of dual group q:
+  // element l & 31 of group d >> 1, after a rotation by (q - d) & 3.
+  const uchar256 index = (((d & 1) << 4) + ((p & 63) >> 2)) | ((d >> 1) << 5);
+  const uchar256 rot = ((p & 3) - d) & 3;
+  const uchar256 x1 = v_u8_mov_dual_group_all_b(x, 0xFFFFFFFF, 1, 2, 3, 0, __TPC_MX_WR_ALL, x, 1, 0);
+  const uchar256 x2 = v_u8_mov_dual_group_all_b(x, 0xFFFFFFFF, 2, 3, 0, 1, __TPC_MX_WR_ALL, x, 1, 0);
+  const uchar256 x3 = v_u8_mov_dual_group_all_b(x, 0xFFFFFFFF, 3, 0, 1, 2, __TPC_MX_WR_ALL, x, 1, 0);
+  uchar256 r = v_u8_shuffle_b(x, v_u8_sel_eq_u8_b(rot, 0, index | 0x80, index), 0, (uchar256)0, 1, 0);
+  r = v_u8_shuffle_b(x1, v_u8_sel_eq_u8_b(rot, 1, index | 0x80, index), 0, r, 1, 0);
+  r = v_u8_shuffle_b(x2, v_u8_sel_eq_u8_b(rot, 2, index | 0x80, index), 0, r, 1, 0);
+  return v_u8_shuffle_b(x3, v_u8_sel_eq_u8_b(rot, 3, index | 0x80, index), 0, r, 1, 0);
+}
+
+__TPC_MX_FN uchar256 __tpc_mx_order16(uchar256 x) {
+  const uchar256 p = read_lane_id_1b_b();
+  const uchar256 d = p >> 6;
+  // Byte 2 j + q of dual group d is byte l = 32 d + j of dual group
+  // 2 q + (d >> 1): element j of group d & 1.
+  const uchar256 index = ((p & 63) >> 1) | ((d & 1) << 5);
+  const uchar256 lo = v_u8_mov_dual_group_all_b(x, 0xFFFFFFFF, 0, 0, 1, 1, __TPC_MX_WR_ALL, x, 1, 0);
+  const uchar256 hi = v_u8_mov_dual_group_all_b(x, 0xFFFFFFFF, 2, 2, 3, 3, __TPC_MX_WR_ALL, x, 1, 0);
+  const uchar256 r = v_u8_shuffle_b(lo, v_u8_sel_eq_u8_b(p & 1, 0, index | 0x80, index), 0, (uchar256)0, 1, 0);
+  return v_u8_shuffle_b(hi, v_u8_sel_eq_u8_b(p & 1, 1, index | 0x80, index), 0, r, 1, 0);
+}
+
 // fp8_143 code of each e2m1fn code: magnitude k = 0 -> 0, k = 1 (0.5) ->
 // 0x30, k >= 2 -> 4 k + 48 (1.0 = 0x38 ... 6.0 = 0x4c); the sign moves from
 // bit 3 to bit 7. Lane l holds the entry of code l & 15, so a shuffle with
@@ -38,11 +76,11 @@ __TPC_MX_FN minifloat256 __tpc_mx_e2m1fn_to_fp8(uchar256 codes) {
 }
 
 __TPC_MX_FN float256 convert_e2m1fn_to_f32(uchar256 codes) {
-  return convert_minifloat256_to_float256(__tpc_mx_e2m1fn_to_fp8(codes), SW_LINEAR);
+  return convert_minifloat256_to_float256(__tpc_mx_e2m1fn_to_fp8(__tpc_mx_order32(codes)), 0);
 }
 
 __TPC_MX_FN bfloat256 convert_e2m1fn_to_bf16(uchar256 codes) {
-  return convert_minifloat256_to_bfloat256(__tpc_mx_e2m1fn_to_fp8(codes), SW_LINEAR);
+  return convert_minifloat256_to_bfloat256(__tpc_mx_e2m1fn_to_fp8(__tpc_mx_order16(codes)), 0);
 }
 
 // e4m3fn codes with exponent 15 and a value (0x78-0x7e, 0xf8-0xfe) go to
@@ -60,9 +98,10 @@ __TPC_MX_FN bfloat256 convert_e2m1fn_to_bf16(uchar256 codes) {
 #define __TPC_MX_RAISE_BF16(v, f) v = as_bfloat128(as_ushort128(v) + (as_ushort128(f) & 0x0080))
 
 __TPC_MX_FN float256 convert_e4m3fn_to_f32(uchar256 codes) {
+  codes = __tpc_mx_order32(codes);
   __TPC_MX_E4M3FN_SPLIT(codes, value, flag)
-  float256 r = convert_minifloat256_to_float256(value, SW_LINEAR);
-  const float256 f = convert_minifloat256_to_float256(flag, SW_LINEAR);
+  float256 r = convert_minifloat256_to_float256(value, 0);
+  const float256 f = convert_minifloat256_to_float256(flag, 0);
   __TPC_MX_RAISE_F32(r.v1, f.v1);
   __TPC_MX_RAISE_F32(r.v2, f.v2);
   __TPC_MX_RAISE_F32(r.v3, f.v3);
@@ -71,9 +110,10 @@ __TPC_MX_FN float256 convert_e4m3fn_to_f32(uchar256 codes) {
 }
 
 __TPC_MX_FN bfloat256 convert_e4m3fn_to_bf16(uchar256 codes) {
+  codes = __tpc_mx_order16(codes);
   __TPC_MX_E4M3FN_SPLIT(codes, value, flag)
-  bfloat256 r = convert_minifloat256_to_bfloat256(value, SW_LINEAR);
-  const bfloat256 f = convert_minifloat256_to_bfloat256(flag, SW_LINEAR);
+  bfloat256 r = convert_minifloat256_to_bfloat256(value, 0);
+  const bfloat256 f = convert_minifloat256_to_bfloat256(flag, 0);
   __TPC_MX_RAISE_BF16(r.v1, f.v1);
   __TPC_MX_RAISE_BF16(r.v2, f.v2);
   return r;
@@ -387,3 +427,41 @@ __TPC_MX_FN uchar256 mx_expand_scales32(uchar256 scales, int first) {
   const uchar256 all = v_u8_mov_dual_group_all_b(scales, 0xFFFFFFFF, 0, 0, 0, 0, MkWrA(3, 3, 3, 3), scales, 1, 0);
   return v_u8_shuffle_b(all, ((read_lane_id_1b_b() >> 5) + (unsigned char)first) | 0x80, 0, (uchar256)0);
 }
+
+// Lanes first..first + 7 of scales (first a multiple of 8, so that they are in
+// one group) to the low bytes of elements 0-7 of dual group 0, 1 << shift
+// bytes wide; the other lanes keep that group in their controls.
+__TPC_MX_FN uchar256 __tpc_mx_gather8(uchar256 scales, int first, int shift) {
+  const uchar256 p = read_lane_id_1b_b();
+  const uchar256 at = v_u8_sel_less_u8_b(p, (unsigned char)(8 << shift), (uchar256)0, (uchar256)1);
+  const uchar256 pick = v_u8_sel_eq_u8_b(at | (p & (unsigned char)((1 << shift) - 1)), 0,
+                                         (p >> shift) | 0x80, (uchar256)0);
+  return v_u8_shuffle_b(scales, pick + (unsigned char)first, 0, (uchar256)0, 1, 0);
+}
+
+// f32: lane l of vector q is element 64 q + l, of block 2 q + l / 32; the
+// lanes of dual group d hold block 2 q + d / 2.
+__TPC_MX_FN float256 mx_expand_scales32_f32(uchar256 scales, int first) {
+  const float64 s = __tpc_mx_e8m0fnu_f32(as_uint64(__tpc_mx_gather8(scales, first, 2)));
+  const float64 all = v_f32_mov_dual_group_all_b(s, 0xFFFFFFFF, 0, 0, 0, 0, __TPC_MX_WR_ALL, s, 1, 0);
+  const uchar256 d2 = read_lane_id_1b_b() >> 7;
+  float256 r;
+  r.v1 = v_f32_shuffle_b(all, d2 | 0x80, 0, all, 1, 0);
+  r.v2 = v_f32_shuffle_b(all, (d2 + 2) | 0x80, 0, all, 1, 0);
+  r.v3 = v_f32_shuffle_b(all, (d2 + 4) | 0x80, 0, all, 1, 0);
+  r.v4 = v_f32_shuffle_b(all, (d2 + 6) | 0x80, 0, all, 1, 0);
+  return r;
+}
+
+// bf16: lane l of vector q is element 128 q + l, of block 4 q + l / 32, the
+// dual group of the lane.
+__TPC_MX_FN bfloat256 mx_expand_scales32_bf16(uchar256 scales, int first) {
+  const bfloat128 s = __tpc_mx_e8m0fnu_bf16(as_ushort128(__tpc_mx_gather8(scales, first, 1)));
+  const bfloat128 all = v_bf16_mov_dual_group_all_b(s, 0xFFFFFFFF, 0, 0, 0, 0, __TPC_MX_WR_ALL, s, 1, 0);
+  const uchar256 d = read_lane_id_1b_b() >> 6;
+  bfloat256 r;
+  r.v1 = v_bf16_shuffle_b(all, d | 0x80, 0, all, 1, 0);
+  r.v2 = v_bf16_shuffle_b(all, (d + 4) | 0x80, 0, all, 1, 0);
+  return r;
+}
+#undef __TPC_MX_WR_ALL

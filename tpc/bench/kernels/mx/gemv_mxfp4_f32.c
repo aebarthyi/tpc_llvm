@@ -1,9 +1,9 @@
 // control_gemv_f32 with MXFP4 weights: the 24 rows, K = 20480, against 8
 // tokens' f32 activations, one output element per member. Per 512 weights an
 // unpacking load and a load of their 16 scales; per 256 the table decode to
-// f32, the scales spread to their 32 elements and turned into f32 powers of
-// two, four multiplications, and four activation loads into four MACs. The
-// weights take 8.25 times less memory than in f32.
+// f32, the f32 powers of two of their 8 scales spread to the elements
+// (mx_expand_scales32_f32), four multiplications, and four activation loads
+// into four MACs. The weights take 8.25 times less memory than in f32.
 //
 // BENCH: arch gaudi2
 // BENCH: in  f32 20480 8 range=-2,2
@@ -14,9 +14,8 @@
 
 #include "compat.h"
 
-static inline float64 dot256(tensor activation, int5 ac, uchar256 codes, uchar256 scales, float64 acc) {
+static inline float64 dot256(tensor activation, int5 ac, uchar256 codes, float256 s, float64 acc) {
   const float256 w = convert_e2m1fn_to_f32(codes);
-  const float256 s = convert_e8m0fnu_to_f32(scales);
   acc = v_f32_mac_b(w.v1 * s.v1, v_f32_ld_tnsr_b(ac, activation), acc);
   ac[0] += 64;
   acc = v_f32_mac_b(w.v2 * s.v2, v_f32_ld_tnsr_b(ac, activation), acc);
@@ -39,8 +38,8 @@ void main(tensor activation, tensor packed, tensor scales, tensor output) {
         const uchar256 s = v_u8_ld_tnsr_b(sc, scales);
         const int5 ac = {k, token, 0, 0, 0};
         const int5 ac2 = {k + 256, token, 0, 0, 0};
-        accumulator = dot256(activation, ac, codes, mx_expand_scales32(s, 0), accumulator);
-        accumulator = dot256(activation, ac2, codes >> 4, mx_expand_scales32(s, 8), accumulator);
+        accumulator = dot256(activation, ac, codes, mx_expand_scales32_f32(s, 0), accumulator);
+        accumulator = dot256(activation, ac2, codes >> 4, mx_expand_scales32_f32(s, 8), accumulator);
       }
       const int5 oc = {row, token, 0, 0, 0};
       v_f32_st_tnsr_partial(oc, output, v_f32_reduce_add(accumulator), 0, 0);

@@ -109,4 +109,11 @@ bfloat128 mx_scale_reciprocal_bf16(short128 code);
 // of 256 elements.
 uchar256 mx_expand_scales32(uchar256 scales, int first);
 
+// The scales of those 256 elements already decoded, in the order of
+// convert_*: element i gets 2^(scales[first + i / 32] - 127), with
+// convert_e8m0fnu_*'s cases for codes 0 and 255. first is a multiple of 8.
+// Cheaper than convert_e8m0fnu_*(mx_expand_scales32(scales, first)).
+float256 mx_expand_scales32_f32(uchar256 scales, int first);
+bfloat256 mx_expand_scales32_bf16(uchar256 scales, int first);
+
 #endif // TPC_MX_H_INCLUDED

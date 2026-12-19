@@ -2,9 +2,9 @@
 // matrix engine (gpt-oss, DeepSeek-V4 and Kimi K3 ship MXFP4 experts):
 // e2m1fn values two per byte, one e8m0fnu scale per 32 along K. Per 512
 // elements one unpacking load and one load of their 16 scales; per 256 the
-// table decode to bf16, the scales spread to their 32 elements (a dual-group
-// copy and a shuffle) and turned into powers of two, two multiplications, the
-// sign put back (TPC multiplication gives -0 * s = +0) and two stores.
+// table decode to bf16, the bf16 powers of two of their 8 scales spread to
+// the elements (mx_expand_scales32_bf16), two multiplications, the sign put
+// back (TPC multiplication gives -0 * s = +0) and two stores.
 //
 // BENCH: arch gaudi2
 // BENCH: in  u8   2048 256
@@ -20,9 +20,8 @@ static inline bfloat128 scaled(bfloat128 w, bfloat128 s) {
   return as_bfloat128(as_ushort128(w * s) | (as_ushort128(w) & 0x8000));
 }
 
-static inline void dequant(tensor out, int5 o, uchar256 codes, uchar256 scales) {
+static inline void dequant(tensor out, int5 o, uchar256 codes, bfloat256 s) {
   const bfloat256 w = convert_e2m1fn_to_bf16(codes);
-  const bfloat256 s = convert_e8m0fnu_to_bf16(scales);
   v_bf16_st_tnsr(o, out, scaled(w.v1, s.v1));
   o[0] += 128;
   v_bf16_st_tnsr(o, out, scaled(w.v2, s.v2));
@@ -43,9 +42,9 @@ void main(tensor packed, tensor scales, tensor out) {
       const uchar256 codes = v_u8_ld_tnsr_b(p, packed, SW_UNPACK | SW_UNPCK_4_TO_8);
       const uchar256 s = v_u8_ld_tnsr_b(c, scales);
       o[0] = x;
-      dequant(out, o, codes, mx_expand_scales32(s, 0));
+      dequant(out, o, codes, mx_expand_scales32_bf16(s, 0));
       o[0] = x + 256;
-      dequant(out, o, codes >> 4, mx_expand_scales32(s, 8));
+      dequant(out, o, codes >> 4, mx_expand_scales32_bf16(s, 8));
     }
   }
 }

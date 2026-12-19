@@ -31,6 +31,8 @@ typedef __typeof__(mx_spread_i16) t21;
 typedef __typeof__(mx_spread_bf16) t22;
 typedef __typeof__(mx_collect32x4_i16) t23;
 typedef __typeof__(mx_order32x4_i16) t24;
+typedef __typeof__(mx_expand_scales32_f32) t25;
+typedef __typeof__(mx_expand_scales32_bf16) t26;
 
 void main() {}
 
