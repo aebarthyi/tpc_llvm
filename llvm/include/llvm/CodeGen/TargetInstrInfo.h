@@ -904,6 +904,11 @@ public:
     /// pipeliner's own analysis of memory operands cannot tell. No
     /// loop-carried order dependences are added then.
     virtual bool mayHaveLoopCarriedMemoryDependences() const { return true; }
+
+    /// The largest minimal initiation interval of a loop the pipeliner
+    /// schedules, when -pipeliner-max-mii does not set it: Default is that
+    /// option's default (-1 for no limit).
+    virtual int getMaxMII(int Default) const { return Default; }
   };
 
   /// Analyze loop L, which must be a single-basic-block loop, and if the

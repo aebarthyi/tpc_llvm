@@ -117,6 +117,11 @@ static void collectSingleBlockLoops(MachineLoop &L,
     collectSingleBlockLoops(*Sub, Loops);
 }
 
+static cl::opt<int> MaxMII(
+    "tpc-msched-max-mii", cl::Hidden, cl::init(64),
+    cl::desc("The largest minimal initiation interval of a loop to modulo "
+             "schedule (-pipeliner-max-mii, when given, decides)"));
+
 bool TPCModuloScheduleSetup::runOnMachineFunction(MachineFunction &MF) {
   if (skipFunction(MF.getFunction()) ||
       !MF.getSubtarget().enableMachinePipeliner())
@@ -762,6 +767,8 @@ public:
   bool mayHaveLoopCarriedMemoryDependences() const override {
     return !Independent;
   }
+
+  int getMaxMII(int Default) const override;
 };
 
 } // namespace
@@ -776,6 +783,8 @@ static cl::opt<int> UnrollAdvantage(
     cl::desc("Leave a loop to the machine unroller when its estimate per "
              "iteration is at most the pipelined loop's initiation interval "
              "less this percentage"));
+
+int TPCPipelinerLoopInfo::getMaxMII(int Default) const { return MaxMII; }
 
 bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
                                              SMSchedule &SMS) {

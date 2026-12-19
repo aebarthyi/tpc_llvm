@@ -809,8 +809,11 @@ void SwingSchedulerDAG::schedule() {
   }
 
   // Don't pipeline large loops.
-  if (SwpMaxMii != -1 && (int)MII > SwpMaxMii) {
-    LLVM_DEBUG(dbgs() << "MII > " << SwpMaxMii
+  const int MaxMii = SwpMaxMii.getNumOccurrences() || !LoopPipelinerInfo
+                         ? int(SwpMaxMii)
+                         : LoopPipelinerInfo->getMaxMII(SwpMaxMii);
+  if (MaxMii != -1 && (int)MII > MaxMii) {
+    LLVM_DEBUG(dbgs() << "MII > " << MaxMii
                       << ", we don't pipeline large loops\n");
     NumFailLargeMaxMII++;
     Pass.ORE->emit([&]() {
@@ -818,7 +821,7 @@ void SwingSchedulerDAG::schedule() {
                  DEBUG_TYPE, "schedule", Loop.getStartLoc(), Loop.getHeader())
              << "Minimal Initiation Interval too large: "
              << ore::NV("MII", (int)MII) << " > "
-             << ore::NV("SwpMaxMii", SwpMaxMii) << "."
+             << ore::NV("SwpMaxMii", MaxMii) << "."
              << "Refer to -pipeliner-max-mii.";
     });
     return;
