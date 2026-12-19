@@ -909,6 +909,14 @@ public:
     /// schedules, when -pipeliner-max-mii does not set it: Default is that
     /// option's default (-1 for no limit).
     virtual int getMaxMII(int Default) const { return Default; }
+
+    /// Called when the pipeliner has looked for a schedule of the loop, before
+    /// shouldUseSchedule: Found tells whether it found one, at initiation
+    /// interval II, for the lower bound MII. Return true after changing the
+    /// loop, for the pipeliner to look for a schedule of it again.
+    virtual bool retrySchedule(bool Found, unsigned II, unsigned MII) {
+      return false;
+    }
   };
 
   /// Analyze loop L, which must be a single-basic-block loop, and if the

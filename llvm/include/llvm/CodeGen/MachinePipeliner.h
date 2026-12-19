@@ -290,6 +290,7 @@ class LLVM_ABI SwingSchedulerDAG : public ScheduleDAGInstrs {
   unsigned MAX_II = 0;
   /// Set to true if a valid pipelined schedule is found for the loop.
   bool Scheduled = false;
+  bool Retry = false;
   MachineLoop &Loop;
   LiveIntervals &LIS;
   const RegisterClassInfo &RegClassInfo;
@@ -398,6 +399,9 @@ public:
 
   /// Return true if the loop kernel has been scheduled.
   bool hasNewSchedule() { return Scheduled; }
+  /// Whether the target changed the loop to have it scheduled again
+  /// (PipelinerLoopInfo::retrySchedule).
+  bool needsRetry() const { return Retry; }
 
   /// Return the earliest time an instruction may be scheduled.
   int getASAP(SUnit *Node) { return ScheduleInfo[Node->NodeNum].ASAP; }

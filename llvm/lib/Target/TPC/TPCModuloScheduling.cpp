@@ -41,6 +41,7 @@
 #include "TPCMachineLoopLinearIV.h"
 #include "TPCSubtarget.h"
 #include "TPCTargetMachine.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -118,6 +119,13 @@ static void collectSingleBlockLoops(MachineLoop &L,
     collectSingleBlockLoops(*Sub, Loops);
 }
 
+static cl::opt<bool> UncarryCoordinates(
+    "tpc-msched-uncarry-coordinates", cl::Hidden, cl::init(true),
+    cl::desc("When the pipeliner's schedule of a loop misses its lower bound, "
+             "schedule the loop again without carrying an int5 coordinate "
+             "from one iteration to the next where each iteration writes what "
+             "it changes before reading it"));
+
 static cl::opt<bool> ScheduledEstimate(
     "tpc-msched-scheduled-estimate", cl::Hidden, cl::init(true),
     cl::desc("Compare a pipelined loop with a list schedule of the loop as it "
@@ -127,6 +135,111 @@ static cl::opt<int> MaxMII(
     "tpc-msched-max-mii", cl::Hidden, cl::init(64),
     cl::desc("The largest minimal initiation interval of a loop to modulo "
              "schedule (-pipeliner-max-mii, when given, decides)"));
+
+// SET_INDX operands: the coordinate it changes, the value, the dimensions it
+// writes, and its predicate and polarity.
+enum { SetIndxInt5 = 1, SetIndxMask = 3, SetIndxPred = 5, SetIndxPolarity = 6 };
+
+static bool isUnpredicatedSetIndx(const MachineInstr &MI) {
+  const MachineOperand &Pred = MI.getOperand(SetIndxPred);
+  const MachineOperand &Polarity = MI.getOperand(SetIndxPolarity);
+  return Pred.isReg() && Pred.getReg() == TPC::SPRF_TRUE && Polarity.isImm() &&
+         Polarity.getImm() == 0;
+}
+
+/// Whether every use of the int5 coordinate Reg writes the dimensions Dims
+/// before anything reads them: Reg reaches every reader through SET_INDX
+/// instructions that write those dimensions unpredicated.
+static bool rewritesDims(Register Reg, unsigned Dims,
+                         const MachineRegisterInfo &MRI, unsigned Depth = 0) {
+  if (Dims == 0)
+    return true;
+  if (Depth > 16)
+    return false;
+  for (const MachineOperand &MO : MRI.use_nodbg_operands(Reg)) {
+    const MachineInstr &U = *MO.getParent();
+    if (!isSET_INDX(U.getOpcode()) || U.getOperandNo(&MO) != SetIndxInt5 ||
+        !U.getOperand(SetIndxMask).isImm())
+      return false;
+    const unsigned Written =
+        isUnpredicatedSetIndx(U) ? U.getOperand(SetIndxMask).getImm() : 0;
+    if (!rewritesDims(U.getOperand(0).getReg(), Dims & ~Written, MRI,
+                      Depth + 1))
+      return false;
+  }
+  return true;
+}
+
+/// A loop that reuses one int5 coordinate carries it from each iteration to
+/// the next in a phi, although each iteration writes the dimensions it
+/// changes before reading them:
+///
+///   %c = PHI %init, %preheader, %next, %loop
+///   %a = SET_INDX %c, %x, 0b01
+///   %b = SET_INDX %a, %y, 0b10      ; read from here on
+///   ...
+///   %next = SET_INDX %b, %x2, 0b01
+///
+/// The phi differs from %init only in the dimensions that the SET_INDX chain
+/// from it to %next writes (here 0 and 1). When every use of the phi writes
+/// them again before anything reads them, the uses take %init instead, and
+/// no iteration waits for the previous one's coordinate. That costs a copy
+/// of %init in each iteration (SET_INDX writes its own operand), and a
+/// carried coordinate lets the pipeliner find schedules without copies, so
+/// a loop is scheduled first as it is, and without carrying only when that
+/// schedule misses the lower bound (TPCPipelinerLoopInfo::retrySchedule).
+/// The phi stays, without uses, and the uses read it again when the schedule
+/// found has the iteration wait anyway (shouldUseSchedule), or when the loop
+/// is not pipelined (TPCModuloScheduleFinish).
+static bool uncarryCoordinates(MachineBasicBlock &Loop,
+                               MachineRegisterInfo &MRI,
+                               TPCMachineFunctionInfo &FI) {
+  bool Changed = false;
+  for (MachineInstr &Phi : make_early_inc_range(Loop.phis())) {
+    const Register PhiReg = Phi.getOperand(0).getReg();
+    if (!TPC::IRFRegClass.hasSubClassEq(MRI.getRegClass(PhiReg)) ||
+        Phi.getNumOperands() != 5)
+      continue;
+    Register Init, Next;
+    for (unsigned I = 1; I < 5; I += 2)
+      (Phi.getOperand(I + 1).getMBB() == &Loop ? Next : Init) =
+          Phi.getOperand(I).getReg();
+    if (!Init || !Next || !Init.isVirtual() ||
+        MRI.getRegClass(Init) != MRI.getRegClass(PhiReg))
+      continue;
+
+    // The dimensions in which the phi may differ from Init.
+    unsigned Dims = 0;
+    Register R = Next;
+    for (unsigned N = 0; R != PhiReg && N < 32; ++N) {
+      const MachineInstr *Def = R.isVirtual() ? MRI.getVRegDef(R) : nullptr;
+      if (!Def || Def->getParent() != &Loop || !isSET_INDX(Def->getOpcode()) ||
+          !Def->getOperand(SetIndxMask).isImm() ||
+          !Def->getOperand(SetIndxInt5).isReg())
+        break;
+      Dims |= Def->getOperand(SetIndxMask).getImm();
+      R = Def->getOperand(SetIndxInt5).getReg();
+    }
+    if (R != PhiReg || !rewritesDims(PhiReg, Dims, MRI))
+      continue;
+
+    TPCMachineFunctionInfo::UncarriedCoordinate U;
+    U.Loop = &Loop;
+    U.Phi = PhiReg;
+    U.Init = Init;
+    U.Next = Next;
+    for (MachineOperand &MO : make_early_inc_range(MRI.use_operands(PhiReg))) {
+      U.Uses.push_back({MO.getParent(), MO.getParent()->getOperandNo(&MO)});
+      MO.setReg(Init);
+    }
+    LLVM_DEBUG(dbgs() << "Uncarried " << printReg(PhiReg) << " in "
+                      << printMBBReference(Loop) << " (dims " << Dims
+                      << ")\n");
+    FI.addUncarried(std::move(U));
+    Changed = true;
+  }
+  return Changed;
+}
 
 bool TPCModuloScheduleSetup::runOnMachineFunction(MachineFunction &MF) {
   if (skipFunction(MF.getFunction()) ||
@@ -588,12 +701,25 @@ bool TPCModuloScheduleFinish::runOnMachineFunction(MachineFunction &MF) {
       !MF.getSubtarget().enableMachinePipeliner())
     return false;
   const TargetInstrInfo *TII = MF.getSubtarget().getInstrInfo();
+  bool Changed = false;
+
+  // The loops that were not pipelined carry their coordinates again
+  // (uncarryCoordinates). In those that were, the loop the MVE expander keeps
+  // for the iterations left goes on without, and its phi is dead.
+  auto &MFI = *MF.getInfo<TPCMachineFunctionInfo>();
+  for (const TPCMachineFunctionInfo::UncarriedCoordinate &U :
+       MFI.takeUncarried()) {
+    if (!MFI.isPipelined(U.Loop)) {
+      U.recarry(MF.getRegInfo());
+      Changed = true;
+    }
+  }
+
   MachineLoopInfo &MLI = getAnalysis<MachineLoopInfoWrapperPass>().getLI();
   SmallVector<MachineLoop *, 8> Loops;
   for (MachineLoop *L : MLI)
     collectSingleBlockLoops(*L, Loops);
 
-  bool Changed = false;
   for (MachineLoop *L : Loops) {
     MachineBasicBlock *Body = L->getHeader();
     MachineBasicBlock *Exit = L->getExitBlock();
@@ -706,6 +832,10 @@ class TPCPipelinerLoopInfo : public TargetInstrInfo::PipelinerLoopInfo {
   /// Instructions moved to another slot for the schedule, with their opcodes
   /// before; moved back unless the loop is pipelined.
   SmallVector<std::pair<MachineInstr *, unsigned>, 8> Reslotted;
+  /// The searches for a schedule so far (retrySchedule), and the initiation
+  /// interval of the first, with the coordinates carried, if it found one.
+  unsigned Searches = 0;
+  std::optional<unsigned> CarriedII;
 
 public:
   TPCPipelinerLoopInfo(const TargetInstrInfo &TII, MachineRegisterInfo &MRI,
@@ -775,6 +905,8 @@ public:
   }
 
   int getMaxMII(int Default) const override;
+
+  bool retrySchedule(bool Found, unsigned II, unsigned MII) override;
 };
 
 } // namespace
@@ -792,9 +924,74 @@ static cl::opt<int> UnrollAdvantage(
 
 int TPCPipelinerLoopInfo::getMaxMII(int Default) const { return MaxMII; }
 
+// First the loop is scheduled as it is. When that schedule misses the lower
+// bound, it is scheduled again without carrying the coordinates that need
+// not be carried (uncarryCoordinates), and when that does no better, once
+// more as it is.
+bool TPCPipelinerLoopInfo::retrySchedule(bool Found, unsigned II,
+                                         unsigned MII) {
+  MachineBasicBlock &Loop = *Comp->getParent();
+  auto &FI = *Comp->getMF()->getInfo<TPCMachineFunctionInfo>();
+  switch (Searches++) {
+  case 0:
+    // Only the MVE expander has been tried with a phi without uses.
+    if ((Found && II <= MII) || !UncarryCoordinates ||
+        !isMVEExpanderSupported() || !uncarryCoordinates(Loop, MRI, FI))
+      return false;
+    if (Found)
+      CarriedII = II;
+    LLVM_DEBUG(dbgs() << "Scheduling " << printMBBReference(Loop)
+                      << " again without carrying its coordinates\n");
+    return true;
+  case 1:
+    if (!CarriedII || (Found && II < *CarriedII))
+      return false;
+    for (const TPCMachineFunctionInfo::UncarriedCoordinate &U :
+         FI.uncarried())
+      if (U.Loop == &Loop)
+        U.recarry(MRI);
+    FI.dropUncarried(&Loop);
+    LLVM_DEBUG(dbgs() << "Scheduling " << printMBBReference(Loop)
+                      << " again with its coordinates carried\n");
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
                                              SMSchedule &SMS) {
   const unsigned II = SMS.getInitiationInterval();
+  // A coordinate the loop no longer carries (uncarryCoordinates) is carried
+  // again where the schedule already starts each iteration's SET_INDX chain
+  // after the previous iteration's end: then the copy of the initial value
+  // is not needed.
+  for (const TPCMachineFunctionInfo::UncarriedCoordinate &U :
+       Comp->getMF()->getInfo<TPCMachineFunctionInfo>()->uncarried()) {
+    if (U.Loop != Comp->getParent())
+      continue;
+    MachineInstr *NextDef = MRI.getVRegDef(U.Next);
+    SUnit *NextSU = NextDef ? SSD.getSUnit(NextDef) : nullptr;
+    // The cycle of SU in the schedule of one iteration (cycleScheduled is the
+    // cycle in the kernel).
+    auto Cycle = [&](SUnit *SU) {
+      return SMS.stageScheduled(SU) * int(II) + int(SMS.cycleScheduled(SU));
+    };
+    const bool Recarry =
+        NextSU && all_of(U.Uses, [&](const auto &Use) {
+          SUnit *SU = SSD.getSUnit(Use.first);
+          if (!SU)
+            return false;
+          const int Latency = std::max<int>(
+              1, SSD.getSchedModel()->computeOperandLatency(
+                     NextDef, 0, Use.first, Use.second));
+          return Cycle(SU) + int(II) >= Cycle(NextSU) + Latency;
+        });
+    LLVM_DEBUG(dbgs() << "Coordinate " << printReg(U.Phi) << ": "
+                      << (Recarry ? "carried again" : "not carried") << "\n");
+    if (Recarry)
+      U.recarry(MRI);
+  }
   const unsigned Stages = SMS.getMaxStageCount() + 1;
   // The copies of the kernel the MVE expander makes (as
   // ModuloScheduleExpanderMVE::calcNumUnroll counts them): one more than the
@@ -862,10 +1059,13 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   // Without the unroller, the kernel must beat the loop as it is.
   if (Pipelined >= Rolled)
     Use = false;
-  if (Use)
+  if (Use) {
     Reslotted.clear();
-  else
+    Comp->getMF()->getInfo<TPCMachineFunctionInfo>()->addPipelined(
+        Comp->getParent());
+  } else {
     restoreSlots();
+  }
   LLVM_DEBUG(dbgs() << "Pipelining " << printMBBReference(*Comp->getParent())
                     << ": II " << II << ", " << Stages << " stages, " << Copies
                     << " copies: " << Pipelined << " vs " << Rolled
@@ -1237,6 +1437,20 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
   const MachineLoop *L = MLI.getLoopFor(LoopBB);
   if (!L || L->getHeader() != LoopBB || L->getNumBlocks() != 1)
     return nullptr;
+  // The loop is analyzed with the coordinates uncarryCoordinates took out
+  // carried, as the machine unroller sees it and as it runs unless it is
+  // pipelined. The MVE expander analyzes the loop again after scheduling,
+  // and must get the same answer.
+  SmallVector<const TPCMachineFunctionInfo::UncarriedCoordinate *, 4> Uncarried;
+  for (const auto &U : MF.getInfo<TPCMachineFunctionInfo>()->uncarried())
+    if (U.Loop == LoopBB) {
+      U.setUses(U.Phi);
+      Uncarried.push_back(&U);
+    }
+  llvm::scope_exit UncarryOnExit([&] {
+    for (const auto *U : Uncarried)
+      U->setUses(U->Init);
+  });
   const MLLinearIVsContainer IVs = findLinearIVs(*L, MRI);
   const MLDAReport Deps = runMachineLoopDataDependencyAnalysis(
       *L, MRI, MF.getSubtarget<TPCSubtarget>(), *this, IVs,
@@ -1548,7 +1762,41 @@ public:
 
 } // namespace
 
+namespace {
+
+/// The phi of a coordinate the loop no longer carries (uncarryCoordinates)
+/// stays in the loop without uses until the schedule is chosen. Its edges,
+/// to the end of the SET_INDX chain, would only change the order in which
+/// the pipeliner places the nodes: they are taken out.
+class TPCPipelinerUncarriedMutation : public ScheduleDAGMutation {
+public:
+  void apply(ScheduleDAGInstrs *DAG) override {
+    const auto &FI = *DAG->MF.getInfo<TPCMachineFunctionInfo>();
+    if (FI.uncarried().empty())
+      return;
+    for (SUnit &SU : DAG->SUnits) {
+      const MachineInstr *MI = SU.getInstr();
+      if (!MI || !MI->isPHI() ||
+          none_of(FI.uncarried(), [&](const auto &U) {
+            return U.Loop == MI->getParent() &&
+                   U.Phi == MI->getOperand(0).getReg();
+          }))
+        continue;
+      for (const SDep &D : SmallVector<SDep, 4>(SU.Preds))
+        SU.removePred(D);
+      for (const SDep &S : SmallVector<SDep, 4>(SU.Succs)) {
+        SDep D = S;
+        D.setSUnit(&SU);
+        S.getSUnit()->removePred(D);
+      }
+    }
+  }
+};
+
+} // namespace
+
 void TPCSubtarget::getSMSMutations(
     std::vector<std::unique_ptr<ScheduleDAGMutation>> &Mutations) const {
+  Mutations.push_back(std::make_unique<TPCPipelinerUncarriedMutation>());
   Mutations.push_back(std::make_unique<TPCPipelinerLatencyMutation>());
 }

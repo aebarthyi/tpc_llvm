@@ -671,29 +671,34 @@ bool MachinePipeliner::swingModuloScheduler(MachineLoop &L) {
   assert(L.getBlocks().size() == 1 && "SMS works on single blocks only.");
 
   AliasAnalysis *AA = &getAnalysis<AAResultsWrapperPass>().getAAResults();
-  SwingSchedulerDAG SMS(
-      *this, L, getAnalysis<LiveIntervalsWrapperPass>().getLIS(), RegClassInfo,
-      II_setByPragma, LI.LoopPipelinerInfo.get(), AA);
+  // The target may change the loop after a search and have it scheduled
+  // again (PipelinerLoopInfo::retrySchedule), a few times at most.
+  for (unsigned Attempt = 0;; ++Attempt) {
+    SwingSchedulerDAG SMS(
+        *this, L, getAnalysis<LiveIntervalsWrapperPass>().getLIS(),
+        RegClassInfo, II_setByPragma, LI.LoopPipelinerInfo.get(), AA);
 
-  MachineBasicBlock *MBB = L.getHeader();
-  // The kernel should not include any terminator instructions.  These
-  // will be added back later.
-  SMS.startBlock(MBB);
+    MachineBasicBlock *MBB = L.getHeader();
+    // The kernel should not include any terminator instructions.  These
+    // will be added back later.
+    SMS.startBlock(MBB);
 
-  // Compute the number of 'real' instructions in the basic block by
-  // ignoring terminators.
-  unsigned size = MBB->size();
-  for (MachineBasicBlock::iterator I = MBB->getFirstTerminator(),
-                                   E = MBB->instr_end();
-       I != E; ++I, --size)
-    ;
+    // Compute the number of 'real' instructions in the basic block by
+    // ignoring terminators.
+    unsigned size = MBB->size();
+    for (MachineBasicBlock::iterator I = MBB->getFirstTerminator(),
+                                     E = MBB->instr_end();
+         I != E; ++I, --size)
+      ;
 
-  SMS.enterRegion(MBB, MBB->begin(), MBB->getFirstTerminator(), size);
-  SMS.schedule();
-  SMS.exitRegion();
+    SMS.enterRegion(MBB, MBB->begin(), MBB->getFirstTerminator(), size);
+    SMS.schedule();
+    SMS.exitRegion();
 
-  SMS.finishBlock();
-  return SMS.hasNewSchedule();
+    SMS.finishBlock();
+    if (!SMS.needsRetry() || Attempt == 3)
+      return SMS.hasNewSchedule();
+  }
 }
 
 void MachinePipeliner::getAnalysisUsage(AnalysisUsage &AU) const {
@@ -862,6 +867,8 @@ void SwingSchedulerDAG::schedule() {
 
   SMSchedule Schedule(Pass.MF, this);
   Scheduled = schedulePipeline(Schedule);
+  if (Retry)
+    return;
 
   if (!Scheduled){
     LLVM_DEBUG(dbgs() << "No schedule found, return\n");
@@ -2890,6 +2897,13 @@ bool SwingSchedulerDAG::schedulePipeline(SMSchedule &Schedule) {
   LLVM_DEBUG(dbgs() << "Schedule Found? " << scheduleFound
                     << " (II=" << Schedule.getInitiationInterval()
                     << ")\n");
+
+  if (LoopPipelinerInfo->retrySchedule(
+          scheduleFound, Schedule.getInitiationInterval(), MII)) {
+    LLVM_DEBUG(dbgs() << "Target changed the loop, schedule it again\n");
+    Retry = true;
+    return false;
+  }
 
   if (scheduleFound) {
     scheduleFound = LoopPipelinerInfo->shouldUseSchedule(*this, Schedule);
