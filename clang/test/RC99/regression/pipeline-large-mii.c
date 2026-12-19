@@ -4,7 +4,7 @@
 // A row loop with 46 vector operations an iteration and a chain of 16
 // multiplies. Its lower bound on the initiation interval is 46, above 27,
 // the limit LLVM's MachinePipeliner takes for every target ("we don't
-// pipeline large loops"). On TPC the limit is 64 (-tpc-msched-max-mii),
+// pipeline large loops"). On TPC the limit is 128 (-tpc-msched-max-mii),
 // unless -pipeliner-max-mii is given: a loop of a few dozen vector
 // operations is common, and pipelining it pays. Here 139 bundles for 3
 // iterations, against 99 bundles for one as it is.

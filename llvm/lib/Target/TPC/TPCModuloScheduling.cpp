@@ -132,9 +132,20 @@ static cl::opt<bool> ScheduledEstimate(
              "is, not only with its longest chain and busiest slot"));
 
 static cl::opt<int> MaxMII(
-    "tpc-msched-max-mii", cl::Hidden, cl::init(64),
+    "tpc-msched-max-mii", cl::Hidden, cl::init(128),
     cl::desc("The largest minimal initiation interval of a loop to modulo "
              "schedule (-pipeliner-max-mii, when given, decides)"));
+
+static cl::opt<unsigned> LargeII(
+    "tpc-msched-large-ii", cl::Hidden, cl::init(64),
+    cl::desc("An initiation interval above which a pipelined loop must win "
+             "at -tpc-msched-large-trips iterations"));
+
+static cl::opt<unsigned> LargeTrips(
+    "tpc-msched-large-trips", cl::Hidden, cl::init(6),
+    cl::desc("The iterations at which a loop with an initiation interval "
+             "above -tpc-msched-large-ii must win, its prologue and epilogue "
+             "included"));
 
 // SET_INDX operands: the coordinate it changes, the value, the dimensions it
 // writes, and its predicate and polarity.
@@ -1045,6 +1056,20 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   if (MaxTripCount &&
       double(*MaxTripCount + Stages - 1) * Pipelined >=
           double(*MaxTripCount) * Rolled)
+    Use = false;
+  // A long kernel's prologue and epilogue cost much in absolute terms, and
+  // a loop whose trip count is unknown may run a few times: above
+  // -tpc-msched-large-ii it must win at -tpc-msched-large-trips iterations
+  // (qsa_select: interval 76, 4 stages, against 107 as is, in a loop that
+  // runs a few times: 2736 cycles against 1824).
+  if (II > LargeII && double(LargeTrips + Stages - 1) * Pipelined >=
+                          double(LargeTrips) * Rolled)
+    Use = false;
+  // Nor may its values live across more intervals than it has stages: the
+  // copies then hold more registers than the loop has, and the spills and
+  // moves undo the schedule (raytrace_spheres_f32: interval 109, 4 stages,
+  // 5 copies, 1152 bundles for 5 iterations against 217 for one as it is).
+  if (II > LargeII && Copies > Stages)
     Use = false;
   // A loop over the items an earlier loop selected runs a few times, often
   // once or twice (moe_combine_p: a token's local experts), and pays the

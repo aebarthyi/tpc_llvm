@@ -5,10 +5,13 @@
 // for its slot moved the scheduler's clock on one cycle, not to the cycle it
 // issues in. The clock fell behind; every other candidate looked further from
 // ready than it was, and the scheduler ran one chain ahead of the other
-// instead of side by side: the loop took 195 bundles, now 167.
+// instead of side by side: the loop took 195 bundles, now 167. The loop is
+// kept from the pipeliner, which takes it since loops up to 128 cycles are
+// pipelined: this is about the list schedule.
 
 void main(tensor x, tensor y, tensor out) {
   const int5 off = get_index_space_offset(), end = off + get_index_space_size();
+#pragma clang loop pipeline(disable)
   for (int t = off[0]; t < end[0]; t++) {
     int5 c = {0, t, 0, 0, 0};
     float64 m[2];
