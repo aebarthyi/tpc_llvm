@@ -283,6 +283,10 @@ struct AutoUnrollEstimate {
   unsigned Before = 0;
   unsigned After = 0;
   bool Worthwhile = false;
+  // One iteration list-scheduled in program order: each instruction at the
+  // first cycle at which its operands are ready and a slot that issues it is
+  // free. Longer than Before when the busiest slot must wait for a chain.
+  unsigned Scheduled = 0;
 };
 AutoUnrollEstimate estimateAutoUnroll(const MachineBasicBlock &Body,
                                       const MachineRegisterInfo &MRI,

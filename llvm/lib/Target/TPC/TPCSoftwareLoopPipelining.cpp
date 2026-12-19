@@ -1641,6 +1641,82 @@ AutoUnrollEstimate llvm::estimateAutoUnroll(const MachineBasicBlock &Body,
   }
   const unsigned Busiest = std::max({Slots[0], Slots[1], Slots[2], Slots[3], 1u});
   const unsigned Before = std::max(Chain, Busiest);
+
+  // The same iteration list-scheduled: each instruction, in program order, at
+  // the first cycle at which its operands are ready and a slot that issues it
+  // is free (set_indx goes to the load, scalar or store slot). Longer than
+  // Before when the busiest slot must wait for a chain.
+  unsigned Scheduled = 0;
+  {
+    DenseMap<const MachineInstr *, unsigned> At;
+    SmallVector<SmallVector<bool, 64>, 4> Busy(4);
+    for (const MachineInstr &MI : Body) {
+      if (MI.isPHI() || MI.isDebugInstr() || MI.isTerminator() ||
+          MI.isImplicitDef())
+        continue;
+      const bool Real = !MI.isPseudo();
+      unsigned Ready = 0;
+      for (unsigned I = 0, E = MI.getNumOperands(); I < E; ++I) {
+        const MachineOperand &MO = MI.getOperand(I);
+        if (!MO.isReg() || !MO.isUse() || MO.isUndef() ||
+            !MO.getReg().isVirtual())
+          continue;
+        const MachineInstr *Def = MRI.getVRegDef(MO.getReg());
+        auto It = Def ? At.find(Def) : At.end();
+        if (It == At.end())
+          continue;
+        unsigned Lat = 0;
+        if (Real && !Def->isPseudo()) {
+          const int DefIdx = Def->findRegisterDefOperandIdx(MO.getReg(), &TRI);
+          Lat = DefIdx < 0
+                    ? 4
+                    : TII.getOperandLatency(nullptr, *Def, DefIdx, MI, I)
+                          .value_or(4);
+        } else if (Real) {
+          Lat = 4;
+        }
+        Ready = std::max(Ready, It->second + std::max(Lat, Real ? 1u : 0u));
+      }
+      if (!Real) {
+        At[&MI] = Ready;
+        continue;
+      }
+      const MCInstrDesc &D = MI.getDesc();
+      SmallVector<unsigned, 3> Can;
+      if (isSET_INDX(MI.getOpcode()))
+        Can = {0, 1, 3};
+      else if (TPCII::isLoadInst(D))
+        Can = {0};
+      else if (TPCII::isSPUInst(D))
+        Can = {1};
+      else if (TPCII::isVPUInst(D))
+        Can = {2};
+      else if (TPCII::isStoreInst(D))
+        Can = {3};
+      unsigned Cycle = Ready;
+      if (!Can.empty()) {
+        unsigned Slot = Can.front();
+        Cycle = ~0u;
+        for (unsigned S : Can) {
+          const SmallVector<bool, 64> &B = Busy[S];
+          unsigned C = Ready;
+          while (C < B.size() && B[C])
+            ++C;
+          if (C < Cycle) {
+            Cycle = C;
+            Slot = S;
+          }
+        }
+        SmallVector<bool, 64> &B = Busy[Slot];
+        if (B.size() <= Cycle)
+          B.resize(Cycle + 1, false);
+        B[Cycle] = true;
+      }
+      At[&MI] = Cycle;
+      Scheduled = std::max(Scheduled, Cycle + 1);
+    }
+  }
+
   auto Saving = [&](unsigned Count) {
     return Before - std::max(Chain + Count - 1, Count * Busiest) / Count;
   };
@@ -1659,10 +1735,12 @@ AutoUnrollEstimate llvm::estimateAutoUnroll(const MachineBasicBlock &Body,
                     << MaxLive[Vec] << " + " << Invariant[Vec] << " of "
                     << Limit[Vec] << ", chain " << Chain << ", slots "
                     << Slots[0] << "/" << Slots[1] << "/" << Slots[2] << "/"
-                    << Slots[3] << ", count " << Count << " saves "
-                    << (Count >= 2 ? Saving(Count) : 0) << "\n");
+                    << Slots[3] << ", scheduled " << Scheduled << ", count "
+                    << Count << " saves " << (Count >= 2 ? Saving(Count) : 0)
+                    << "\n");
   AutoUnrollEstimate E;
   E.Before = Before;
+  E.Scheduled = Scheduled;
   if (Count >= 2) {
     E.Count = Count;
     E.After = Before - Saving(Count);

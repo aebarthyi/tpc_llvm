@@ -1,5 +1,6 @@
 // RUN: %tpc_clang -march=gaudi2 -O2 -S %s -o - | FileCheck %s
 // RUN: not %tpc_clang -march=gaudi2 -O2 -S -DKEEP=40 -DROWS=320 %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -Rpass=pipeliner -Rpass-analysis=pipeliner %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=PIPE
 
 // S takes all but 4 vectors of the 80 KB VLM, so few vector spills fit. The
 // machine scheduler lets each block exceed the 40 vector registers by the
@@ -13,6 +14,11 @@
 //
 // When even that does not fit (-DKEEP=40 -DROWS=320: 40 vectors live
 // through and no VLM left), the second attempt reports the error, once.
+//
+// The first attempt modulo-schedules the loop (interval 52); the second does
+// not, as a pipelined loop keeps values live across its stages (wright's
+// ix_thr failed with "Too many vector spills" when the pipeliner took a loop
+// at an interval of 64 in every attempt).
 
 #ifndef KEEP
 #define KEEP 36
@@ -54,3 +60,7 @@ void main(tensor in, tensor out, int n) {
 
 // ERR:     error in backend: Too many vector spills
 // ERR-NOT: Too many vector spills
+
+// PIPE: remark: Pipelined succesfully!
+// PIPE: remark: The loop structure is not supported
+// PIPE-NOT: Pipelined

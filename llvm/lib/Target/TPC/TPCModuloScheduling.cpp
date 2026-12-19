@@ -52,6 +52,7 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Target/TPCClangInfo.h"
 #include <optional>
 #include <string>
 
@@ -116,6 +117,11 @@ static void collectSingleBlockLoops(MachineLoop &L,
   for (MachineLoop *Sub : L)
     collectSingleBlockLoops(*Sub, Loops);
 }
+
+static cl::opt<bool> ScheduledEstimate(
+    "tpc-msched-scheduled-estimate", cl::Hidden, cl::init(true),
+    cl::desc("Compare a pipelined loop with a list schedule of the loop as it "
+             "is, not only with its longest chain and busiest slot"));
 
 static cl::opt<int> MaxMII(
     "tpc-msched-max-mii", cl::Hidden, cl::init(64),
@@ -1163,6 +1169,12 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
     reverseBranchCondition(Cond);
 
   MachineFunction &MF = *LoopBB->getParent();
+  // A kernel whose vector spills did not fit is generated again within the
+  // vector registers (BackendUtil.cpp): the values a pipelined loop keeps
+  // live across its stages are what it cannot afford then (wright's ix_thr,
+  // a loop at an interval of 64).
+  if (MF.getFunction().hasFnAttribute(TPCShortOfVlmAttr))
+    return nullptr;
   MachineRegisterInfo &MRI = MF.getRegInfo();
   for (const MachineInstr &MI : *LoopBB)
     if (MI.isCall())
@@ -1317,7 +1329,11 @@ TPCInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
   return std::make_unique<TPCPipelinerLoopInfo>(*this, MRI, Comp, Cond,
                                                 Independent, Counter,
                                                 MaxTripCount, SelectedCount,
-                                                Preheader, Unroll, E.Before,
+                                                Preheader, Unroll,
+                                                ScheduledEstimate
+                                                    ? std::max(E.Before,
+                                                               E.Scheduled)
+                                                    : E.Before,
                                                 Reslotted);
 }
 
