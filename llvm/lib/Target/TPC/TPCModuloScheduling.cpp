@@ -326,6 +326,11 @@ static cl::opt<bool> MergeEntryChecks(
              "what a pipelined loop leaves, and compute the check for the "
              "pipelined loop outside the loops it does not change in"));
 
+static cl::opt<bool> PredicateChecks(
+    "tpc-msched-predicate-checks", cl::Hidden, cl::init(true),
+    cl::desc("Merge a guard that tests something else than the loop's counter, "
+             "too, as the predicate of the other checks"));
+
 namespace {
 
 /// A comparison of two 32-bit signed integers, registers or immediates,
@@ -485,6 +490,33 @@ static bool computedAround(const MachineOperand &MO,
          Outer->contains(Def->getParent());
 }
 
+/// Whether the result of the guard \p G can be the predicate of the checks that
+/// compare \p Start and \p Bound: the loop around the loop \p Rest does not
+/// change it, and neither does any loop further out that does not change what
+/// they compare, which they are computed outside of (hoistCheck).
+static bool isSetOutside(const MachineInstr &G, const MachineOperand &Start,
+                         const MachineOperand &Bound,
+                         const MachineBasicBlock &Rest,
+                         const MachineLoopInfo &MLI,
+                         const MachineRegisterInfo &MRI) {
+  auto changesIn = [&](const MachineLoop &L, const MachineOperand &MO) {
+    const MachineInstr *Def = MO.isReg() && MO.getReg().isVirtual()
+                                  ? MRI.getVRegDef(MO.getReg())
+                                  : nullptr;
+    return Def && L.contains(Def->getParent());
+  };
+  const MachineLoop *In = MLI.getLoopFor(&Rest);
+  const MachineLoop *Outer = In ? In->getParentLoop() : nullptr;
+  if (!Outer || Outer->contains(G.getParent()))
+    return false;
+  for (const MachineLoop *L = Outer->getParentLoop();
+       L && !changesIn(*L, Start) && !changesIn(*L, Bound);
+       L = L->getParentLoop())
+    if (L->contains(G.getParent()))
+      return false;
+  return true;
+}
+
 /// The original loop Rest runs the iterations the pipelined loop leaves, or all
 /// of them when they are few, and is reached through these checks:
 ///
@@ -500,6 +532,10 @@ static bool computedAround(const MachineOperand &MO,
 /// in Pre does for the guard and the epilogue's, and TPCHardwareLoops then
 /// leaves it to the LOOP instruction. An inner loop that runs a few iterations
 /// otherwise spends more on the jumps than on them.
+///
+/// A guard that tests something else (an "if" around the loop, or the bounds
+/// the counter is the difference of) becomes the predicate of both checks, and
+/// so of the LOOP, if the loop around does not change it.
 static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII,
                              MachineRegisterInfo &MRI,
                              const MachineLoopInfo &MLI) {
@@ -534,12 +570,15 @@ static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII
   bool LeftIf = false;
   MachineInstr *Left = branchCompare(*Epilog, Pre, NewExit, LeftIf, TII, MRI);
   // (Its result is also its undefined income.)
+  auto onlyBranches = [&](const MachineInstr &Cmp) {
+    return all_of(MRI.use_nodbg_instructions(Cmp.getOperand(0).getReg()),
+                  [&](const MachineInstr &MI) {
+                    return &MI == &Cmp || (MI.getParent() == Cmp.getParent() &&
+                                           MI.isBranch());
+                  });
+  };
   if (!Left || Left->getParent() != Epilog || !LeftIf ||
-      !describeCompare(*Left, true, MRI) ||
-      any_of(MRI.use_nodbg_instructions(Left->getOperand(0).getReg()),
-             [&](const MachineInstr &MI) {
-               return &MI != Left && !(MI.getParent() == Epilog && MI.isBranch());
-             }))
+      !describeCompare(*Left, true, MRI) || !onlyBranches(*Left))
     return false;
   MachineInstr *Counter = nullptr;
   for (MachineInstr &Phi : Pre->phis())
@@ -555,6 +594,11 @@ static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII
   // what it does, it does after a loop that ran.
   MachineBasicBlock *Exit = *NewExit->succ_begin(), *Guard = nullptr;
   MachineBasicBlock *Entry = Check;
+  // The guard's result and the value of it that enters the loop, when the
+  // checks need it; the compare of Check.
+  Register GuardPred;
+  bool GuardValue = true;
+  MachineInstr *Enough = nullptr;
   auto onlyComputes = [](const MachineBasicBlock &MBB) {
     unsigned N = 0;
     for (const MachineInstr &MI : MBB) {
@@ -584,12 +628,30 @@ static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII
     const MachineOperand &Init = *incoming(*Counter, Check);
     if (G && isGuardOf(*G, EnterIf, *Left, Init.getReg(), MRI) &&
         !computedAround(Init, Rest, MLI, MRI) &&
-        !computedAround(Left->getOperand(2), Rest, MLI, MRI))
+        !computedAround(Left->getOperand(2), Rest, MLI, MRI)) {
       Guard = P;
+    } else if (G && PredicateChecks &&
+               isSetOutside(*G, Init, Left->getOperand(2), Rest, MLI, MRI)) {
+      bool EnoughIf = false;
+      MachineBasicBlock *Prolog = nullptr;
+      for (MachineBasicBlock *S : Check->successors())
+        if (S != Pre)
+          Prolog = S;
+      Enough = Check->succ_size() == 2
+                   ? branchCompare(*Check, Prolog, Pre, EnoughIf, TII, MRI)
+                   : nullptr;
+      if (Enough && EnoughIf && Enough->getParent() == Check &&
+          describeCompare(*Enough, true, MRI) && onlyBranches(*Enough)) {
+        Guard = P;
+        GuardPred = G->getOperand(0).getReg();
+        GuardValue = EnterIf;
+      }
+    }
     break;
   }
   LLVM_DEBUG(dbgs() << "Checks before " << printMBBReference(Rest) << ": "
-                    << (Guard ? "guard and " : "") << "epilogue merged\n");
+                    << (Guard ? "guard and " : "") << "epilogue merged"
+                    << (GuardPred ? ", with the guard's predicate\n" : "\n"));
 
   // A value that leaves the loops: FromCheck when neither ran, FromEpilog when
   // only the pipelined one did, else FromRest.
@@ -652,8 +714,22 @@ static bool mergeEntryChecks(MachineBasicBlock &Rest, const TargetInstrInfo &TII
     MIB.addImm(Left->getOperand(2).getImm());
   else
     MIB.addReg(Left->getOperand(2).getReg());
-  MIB.addImm(TPCII::OpType::INT32).addImm(0).addReg(P, RegState::Undef)
-      .addReg(TPC::SPRF_TRUE).addImm(0);
+  MIB.addImm(TPCII::OpType::INT32).addImm(0);
+  if (GuardPred) {
+    // Neither check holds where the guard does not.
+    const Register False = MRI.createVirtualRegister(&TPC::SPRFRegClass);
+    BuildMI(*Check, Enough, DL, TII.get(TPC::MOVpip), False)
+        .addImm(0).addImm(0).addReg(False, RegState::Undef)
+        .addReg(TPC::SPRF_TRUE).addImm(0);
+    MIB.addReg(False).addReg(GuardPred).addImm(!GuardValue);
+    Enough->getOperand(5).setReg(False);
+    Enough->getOperand(5).setIsUndef(false);
+    Enough->getOperand(6).setReg(GuardPred);
+    Enough->getOperand(7).setImm(!GuardValue);
+    MRI.clearKillFlags(GuardPred);
+  } else {
+    MIB.addReg(P, RegState::Undef).addReg(TPC::SPRF_TRUE).addImm(0);
+  }
   BuildMI(*Pre, Pre->end(), DL, TII.get(TPC::JMPR))
       .addMBB(NewExit).addReg(P).addImm(1);
   Pre->addSuccessor(NewExit);

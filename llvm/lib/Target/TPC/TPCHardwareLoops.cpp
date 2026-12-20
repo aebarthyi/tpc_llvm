@@ -1675,10 +1675,30 @@ static void squashFullCopies(MachineBasicBlock &MBB,
   }
 }
 
+/// Whether the compare \p Cmp has a predicate.
+static bool hasOwnPredicate(const MachineInstr &Cmp) {
+  // Operands: def, src1, src2, type, switches, income, predicate, polarity.
+  return Cmp.getNumExplicitOperands() == 8 && Cmp.getOperand(6).isReg() &&
+         Cmp.getOperand(6).getReg() != TPC::SPRF_TRUE;
+}
+
+/// Whether the result of \p Cmp, a compare with a predicate, is false where
+/// the predicate does not hold.
+static bool isFalseWithoutPredicate(const MachineInstr &Cmp,
+                                    const MachineRegisterInfo &MRI) {
+  const Register Income = Cmp.getOperand(5).getReg();
+  const MachineInstr *Def =
+      Income.isVirtual() ? MRI.getVRegDef(Income) : nullptr;
+  return Def && Def->getOpcode() == TPC::MOVpip &&
+         Def->getOperand(1).isImm() && Def->getOperand(1).getImm() == 0 &&
+         Def->getOperand(4).getReg() == TPC::SPRF_TRUE;
+}
+
 // Attempts to remove conditions and jumps that guard a post-condition loop
 MachineBasicBlock* TPCHardwareLoops::stripEntranceCheck(MachineBasicBlock* Preheader, MachineBasicBlock* Header, MachineBasicBlock* Exit, LoopVars* Lv) {
   bool ShouldMerge = false;
   bool Predicated  = false;
+  const MachineInstr *OwnPredicate = nullptr;
 
   MachineBasicBlock* LoopEntrance = Header;
   MachineBasicBlock* PredTarget = nullptr;
@@ -1757,28 +1777,18 @@ MachineBasicBlock* TPCHardwareLoops::stripEntranceCheck(MachineBasicBlock* Prehe
     if (!RemoveJumps) {
       LLVM_DEBUG(dbgs() << "Op1 "; Op1.dump());
       LLVM_DEBUG(dbgs() << "Op2 "; Op2.dump());
-      if (Lv->isStart(Op1)) {
-        if (!Lv->isBoundary(Op2)) {
-          if (predicateLoop(Preheader, Exit,  PredTarget, Lv)) {
-            Predicated = true;
-          } else {
-            return nullptr;
-          }
-        }
-      } else if (Lv->isBoundary(Op1)) {
-        if (!Lv->isStart(Op2)) {
-          if (predicateLoop(Preheader, Exit,  PredTarget, Lv)) {
-            Predicated = true;
-          } else {
-            return nullptr;
-          }
-        }
-      } else {
-          if (predicateLoop(Preheader, Exit,  PredTarget, Lv)) {
-            Predicated = true;
-          } else {
-            return nullptr;
-          }
+      // A compare of the start and the boundary is what the LOOP tests itself,
+      // and what may be left for it is the compare's own predicate.
+      const bool TestsLoop = Lv->isStart(Op1)
+                                 ? Lv->isBoundary(Op2)
+                                 : Lv->isBoundary(Op1) && Lv->isStart(Op2);
+      const bool HasPredicate = hasOwnPredicate(*Condition);
+      if (TestsLoop && HasPredicate && isFalseWithoutPredicate(*Condition, *MRI)) {
+        OwnPredicate = Condition;
+      } else if (!TestsLoop || HasPredicate) {
+        if (!predicateLoop(Preheader, Exit, PredTarget, Lv))
+          return nullptr;
+        Predicated = true;
       }
     }
   } else {
@@ -1789,6 +1799,11 @@ MachineBasicBlock* TPCHardwareLoops::stripEntranceCheck(MachineBasicBlock* Prehe
     LLVM_DEBUG(dbgs() << "Checked operands\n");
     // If we are here, we can safely eliminate jump and merge blocks
     MachineInstr* Cond = MRI->getVRegDef(Terminator->getOperand(1).getReg());
+    if (OwnPredicate) {
+      Lv->PredReg = OwnPredicate->getOperand(6).getReg();
+      Lv->Polarity = OwnPredicate->getOperand(7).getImm();
+      Lv->IsPredicated = true;
+    }
     const auto CondUseMIs = MRI->use_instructions(Cond->getOperand(0).getReg());
     if (distance(CondUseMIs.begin(), CondUseMIs.end()) <= 1) {
       LLVM_DEBUG(dbgs() << "Remove: " << Cond);
