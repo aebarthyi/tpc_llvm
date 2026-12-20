@@ -1355,6 +1355,9 @@ void TargetPassConfig::addMachineSSAOptimization() {
 #ifdef LLVM_TPC_COMPILER
   if (getTM<TargetMachine>().getTargetTriple().getArch() == Triple::tpc) {
     addPass(&PeepholeOptimizerLegacyID);
+    // The register tuples whose parts the peephole optimizer now reads
+    // directly: unused, but to MachineSinking they are uses of the parts.
+    addPass(&DeadMachineInstructionElimID);
   }
 #endif
   addPass(&EarlyMachineLICMID);
