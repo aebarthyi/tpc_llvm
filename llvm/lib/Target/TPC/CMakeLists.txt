@@ -69,6 +69,7 @@ set(sources
   TPCSelectorPreshaper.cpp
   TPCSplitI64.cpp
   TPCSingleUseScalarOptimizer.cpp
+  TPCLinearNarrowing.cpp
   TPCSinkInvariantVectors.cpp
   TPCIndexSpaceGen.cpp
   TPCSoftwareLoopPipelining.cpp
