@@ -7457,13 +7457,204 @@ bool TPCTargetLowering::PreludeForVP(EVT DestVT, SDValue &Source,
   return Predicate.getValueType() == MVT::v256i1;
 }
 
-SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
-                                            SDValue DataType, SDValue Switches,
-                                            SDValue Income, SDValue Predicate,
-                                            SDValue Polarity, SelectionDAG &DAG,
-                                            const SDLoc &DL, bool IsSwizzle,
-                                            SDValue *ShiftForInt,
-                                            bool Onlysub_0) const {
+namespace {
+/// Moves of whole groups and elements within a vector register, none of which
+/// needs a control vector as SHUFFLE does.
+struct VectorMoves {
+  SelectionDAG &DAG;
+  const SDLoc &DL;
+  const MVT VT = MVT::v256i8;
+
+  SDValue undef() const { return DAG.getUNDEF(VT); }
+
+  /// Dual group I of the result takes the groups in WEG[I] of dual group
+  /// SDG[I] of V; the others are Income's.
+  SDValue moveDualGroups(SDValue V, ArrayRef<unsigned> SDG,
+                         ArrayRef<unsigned> WEG, SDValue Income) const {
+    return moveDualGroups(TPC::MOV_DUAL_GROUP_ALLp, TPCII::SW_MDG_TYPE_ALL, ~0u,
+                          V, SDG, WEG, Income);
+  }
+
+  /// 16-bit element 2 k + (I & 1) of dual group SDG[I] of V to half Half of
+  /// 32-bit lane k of dual group I.
+  SDValue moveUnpack(SDValue V, unsigned Half, ArrayRef<unsigned> SDG,
+                     SDValue Income) const {
+    return moveDualGroups(
+        TPC::MOV_DUAL_GROUP_UNPACKp,
+        TPCII::SW_MDG_TYPE_UNPACK | (Half ? TPCII::SW_UNPACK_UPDATE_LANE1
+                                          : TPCII::SW_UNPACK_UPDATE_LANE0),
+        Half ? 0xcccccccc : 0x33333333, V, SDG, {3, 3, 3, 3}, Income);
+  }
+
+  /// The two groups of the dual groups in the mask change places; the others
+  /// are Income's.
+  SDValue swapGroups(SDValue V, unsigned DualGroups, SDValue Income) const {
+    const unsigned Switches =
+        TPCII::SW_GROUP_EN | DualGroups << countr_zero(TPCII::SW_DUAL_GROUP_EN);
+    return node(TPC::MOV_GROUP_vpu_vp,
+                {V, DAG.getSignedTargetConstant(-1, DL, MVT::i32),
+                 imm(Switches), Income, predicate(), polarity()});
+  }
+
+  SDValue unpack(SDValue V, unsigned Type, unsigned Switches,
+                 SDValue Income) const {
+    return node(TPC::UNPACKp,
+                {V, imm(Type), imm(Switches), Income, predicate(), polarity()});
+  }
+
+  /// Element 2 j + g of each dual group from element j of its group g.
+  SDValue interleaveGroups(SDValue V, unsigned Type) const {
+    SDValue R = unpack(V, Type,
+                       TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_2 |
+                           TPCII::SW_GROUP_HALF_0 | TPCII::SW_UNPACK_LANE_0,
+                       undef());
+    return unpack(V, Type,
+                  TPCII::SW_GROUP_1 | TPCII::SW_STRIDE_2 |
+                      TPCII::SW_GROUP_HALF_1 | TPCII::SW_UNPACK_LANE_1,
+                  R);
+  }
+
+private:
+  SDValue imm(uint64_t V, MVT T = MVT::i32) const {
+    return DAG.getTargetConstant(V, DL, T);
+  }
+  SDValue predicate() const { return DAG.getRegister(TPC::SPRF_TRUE, MVT::i1); }
+  SDValue polarity() const { return imm(0, MVT::i1); }
+  SDValue node(unsigned Opcode, ArrayRef<SDValue> Ops) const {
+    return SDValue(DAG.getMachineNode(Opcode, DL, VT, Ops), 0);
+  }
+  SDValue moveDualGroups(unsigned Opcode, unsigned Switches, uint32_t Bytes,
+                         SDValue V, ArrayRef<unsigned> SDG,
+                         ArrayRef<unsigned> WEG, SDValue Income) const {
+    for (unsigned I = 0; I != 4; ++I)
+      Switches |= SDG[I] << (TPCII::SW_SDG0_SHIFT + 2 * I) |
+                  WEG[I] << (TPCII::SW_WEG0_SHIFT + 2 * I);
+    return node(
+        Opcode,
+        {V,
+         DAG.getSignedTargetConstant(static_cast<int32_t>(Bytes), DL, MVT::i32),
+         imm(Switches), imm(0, MVT::i8), Income, predicate(), polarity()});
+  }
+};
+} // namespace
+
+// The elements of Src, a full vector, in the order from which a conversion to
+// elements Factor (2 or 4) times as wide leaves them in linear order. Such a
+// conversion writes element Factor * l + q of its source to lane l of vector
+// q, so element N / Factor * q + l has to go there first. In terms of the bits
+// of a byte's index (7-6 dual group, 5 group, 4-0 byte) that is a rotation:
+// swapGroups and moveDualGroups exchange the group bit with a dual group bit,
+// interleaveGroups makes it the lowest bit of the element index, and the two
+// moveUnpack exchange bit 1 with a dual group bit.
+static SDValue orderForExtension(SDValue Src, unsigned ElBits, unsigned Factor,
+                                 SelectionDAG &DAG, const SDLoc &DL) {
+  const VectorMoves M{DAG, DL};
+  const unsigned U8 = TPCII::OpType::UINT8, U16 = TPCII::OpType::UINT16;
+  SDValue V = DAG.getBitcast(M.VT, Src);
+  if (ElBits == 8 && Factor == 2) {
+    // Groups d and d + 4 to dual group d.
+    SDValue R = M.moveDualGroups(V, {0, 2, 1, 3}, {3, 2, 1, 3}, M.undef());
+    R = M.moveDualGroups(M.swapGroups(V, 0xf, M.undef()), {2, 0, 3, 1},
+                         {2, 1, 2, 1}, R);
+    return DAG.getBitcast(Src.getValueType(), M.interleaveGroups(R, U8));
+  }
+  if (ElBits == 8) {
+    // Groups 1 and 2, 5 and 6 change places.
+    V = M.moveDualGroups(M.swapGroups(V, 0xf, M.undef()), {1, 0, 3, 2},
+                         {2, 1, 2, 1}, V);
+    V = M.interleaveGroups(V, U8);
+  }
+  V = M.interleaveGroups(V, U16);
+  SDValue R = M.moveUnpack(V, 0, {0, 0, 1, 1}, M.undef());
+  return DAG.getBitcast(Src.getValueType(),
+                        M.moveUnpack(V, 1, {2, 2, 3, 3}, R));
+}
+
+// The elements of Src, a full vector, that vector Index of their linear
+// extension to Factor times the width holds, each in the low part of its wide
+// lane; the rest of the lane is zero if ZeroExtend. The result has an entry
+// for each vector of the extension, the others undefined.
+static SmallVector<SDValue, 4>
+extendOneVector(SDValue Src, unsigned ElBits, unsigned Factor, unsigned Index,
+                bool ZeroExtend, SelectionDAG &DAG, const SDLoc &DL) {
+  const VectorMoves M{DAG, DL};
+  const unsigned U8 = TPCII::OpType::UINT8;
+  const SDValue Income = ZeroExtend ? DAG.getConstant(0, DL, M.VT) : M.undef();
+  SDValue V = DAG.getBitcast(M.VT, Src);
+  if (ElBits == 16) {
+    // As in orderForExtension, for the lower halves only.
+    const unsigned I = 2 * Index;
+    V = M.interleaveGroups(V, TPCII::OpType::UINT16);
+    V = M.moveUnpack(V, 0, {I, I, I + 1, I + 1}, Income);
+  } else if (Factor == 2) {
+    // Group 4 * Index + d to the lower group of dual group d.
+    const unsigned I = 2 * Index;
+    V = M.moveDualGroups(V, {I, I, I + 1, I + 1}, {3, 3, 3, 3}, M.undef());
+    V = M.swapGroups(V, 0b1010, V);
+    V = M.unpack(V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_2, Income);
+  } else {
+    // Half d of dual group Index to dual group d.
+    V = M.moveDualGroups(V, {Index, Index, Index, Index}, {3, 3, 3, 3},
+                         M.undef());
+    V = M.swapGroups(V, 0b1100, V);
+    SDValue Low = M.unpack(
+        V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_4 | TPCII::SW_GROUP_HALF_0,
+        Income);
+    SDValue High = M.unpack(
+        V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_4 | TPCII::SW_GROUP_HALF_1,
+        Income);
+    V = M.moveDualGroups(High, {0, 1, 2, 3}, {0, 3, 0, 3}, Low);
+  }
+  SmallVector<SDValue, 4> Parts(Factor, DAG.getUNDEF(Src.getValueType()));
+  Parts[Index] = DAG.getBitcast(Src.getValueType(), V);
+  return Parts;
+}
+
+// The vector registers of Op, a tuple of them, that its users read: bit I for
+// register I.
+static unsigned getUsedRegisters(SDValue Op) {
+  const unsigned ElPerReg =
+      VRF_REGISTER_LENGTH_IN_BITS / Op.getScalarValueSizeInBits();
+  unsigned Used = 0;
+  for (SDUse &Use : Op->uses()) {
+    SDNode *User = Use.getUser();
+    if (Use.getOperandNo() != 0)
+      return ~0u;
+    if (User->getOpcode() == ISD::EXTRACT_SUBVECTOR) {
+      const unsigned Count =
+          User->getValueType(0).getVectorNumElements() / ElPerReg;
+      Used |= maskTrailingOnes<unsigned>(Count)
+              << (User->getConstantOperandVal(1) / ElPerReg);
+    } else if (User->isMachineOpcode() &&
+               User->getMachineOpcode() == TargetOpcode::EXTRACT_SUBREG) {
+      switch (User->getConstantOperandVal(1)) {
+      case TPC::sub_0:
+        Used |= 1;
+        break;
+      case TPC::sub_1:
+        Used |= 2;
+        break;
+      case TPC::sub_2:
+        Used |= 4;
+        break;
+      case TPC::sub_3:
+        Used |= 8;
+        break;
+      default:
+        return ~0u;
+      }
+    } else {
+      return ~0u;
+    }
+  }
+  return Used;
+}
+
+SDValue TPCTargetLowering::ConversionEntity(
+    EVT DestVT, SDValue Source, SDValue DataType, SDValue Switches,
+    SDValue Income, SDValue Predicate, SDValue Polarity, SelectionDAG &DAG,
+    const SDLoc &DL, bool IsSwizzle, SDValue *ShiftForInt, bool Onlysub_0,
+    unsigned UsedRegisters) const {
   if (Source.isUndef()) {
     return DAG.getUNDEF(DestVT);
   }
@@ -7687,12 +7878,22 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
 
   if (!IsSwizzle &&
       ConvElCoKind != Split) { // it is not clear what to do with VP
-    // Moves follow the conversions, or each writes a part of the result. A
-    // scalar predicate chooses between the result and the income as a whole:
-    // given to the conversions, it left the income of their parts undefined,
-    // or moved it with the results.
-    if ((is_vector_extend || is_vector_truncate) && !IsVectorPredicate &&
-        !Income.isUndef()) {
+    // UNPACK and MOV_DUAL_GROUP can put the source in order, so that one
+    // conversion of the whole vector does; if only one vector of the result
+    // is used, its elements are unpacked and converted.
+    const bool CheapMoves = is_vector_extend && Subtarget->hasMovDGUnpack() &&
+                            Subtarget->hasGen4Plus() && !ShiftForInt &&
+                            SrcMultiplicity == 1 && DataTypeVal != T_INT4 &&
+                            DataTypeVal != T_UINT4;
+    UsedRegisters &= maskTrailingOnes<unsigned>(DestMultiplicity);
+    const bool OneVector = CheapMoves && isPowerOf2_32(UsedRegisters);
+    const bool OrderFirst = CheapMoves && !OneVector;
+    // Otherwise moves follow the conversions, or each writes a part of the
+    // result. A scalar predicate then chooses between the result and the
+    // income as a whole: given to the conversions, it left the income of
+    // their parts undefined, or moved it with the results.
+    if ((is_vector_extend || is_vector_truncate) && !OrderFirst &&
+        !IsVectorPredicate && !Income.isUndef()) {
       auto *Known = dyn_cast<ConstantSDNode>(Predicate);
       auto *Reg = dyn_cast<RegisterSDNode>(Predicate);
       const bool AlwaysTrue =
@@ -7702,7 +7903,7 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
           DestVT, Source, DataType, Switches, DAG.getUNDEF(DestVT),
           DAG.getRegister(TPC::SPRF_TRUE, MVT::i1),
           DAG.getTargetConstant(0, DL, MVT::i1), DAG, DL, IsSwizzle,
-          ShiftForInt);
+          ShiftForInt, /*Onlysub_0=*/false, UsedRegisters);
       if (AlwaysTrue)
         return Result;
       return PolarityVal ? DAG.getSelect(DL, DestVT, Predicate, Income, Result)
@@ -7718,9 +7919,24 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
       EVT halfDestVT = getHalfEVT(DestVT);
       PreludeForVP(DestVT, Source, DataType, Switches, Income, Predicate,
                    Polarity, DAG, DL, DestIsUnsigned, SrcIsUnsigned);
-      SmallVector<SDValue, 2> ExtArg;
+      if (OrderFirst) {
+        Source = orderForExtension(Source, SrcElBitsize,
+                                   DestElBitsize / SrcElBitsize, DAG, DL);
+        FinalConv = ConversionEntity(
+            DestVT, Source, DataType,
+            DAG.getTargetConstant(SwitchVal, DL, MVT::i32), Income, Predicate,
+            Polarity, DAG, DL, /*IsSwizzle=*/true);
+        goto RTExit;
+      }
+      SmallVector<SDValue, 4> ExtArg;
+      if (OneVector)
+        ExtArg = extendOneVector(
+            Source, SrcElBitsize, DestElBitsize / SrcElBitsize,
+            Log2_32(UsedRegisters), SrcIsUnsigned && DestIsUnsigned, DAG, DL);
       if (DestMultiplicity == 2 && SrcMultiplicity == 1) {
-        if (DestElBitsize == 32 && SrcElBitsize == 16) {
+        if (OneVector) {
+          // The elements are unpacked already.
+        } else if (DestElBitsize == 32 && SrcElBitsize == 16) {
           ExtArg =
               helperExtend_16_32(Source, DataType, SrcVT, DAG, DL, Subtarget);
         } else if (DestElBitsize == 16 && SrcElBitsize == 8) {
@@ -7752,9 +7968,9 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
       } else if (DestMultiplicity == 4 && SrcMultiplicity == 1) {
         assert(DestElBitsize == 32 && SrcElBitsize == 8);
         EVT qVT = getQuarterEVT(DestVT);
-        SmallVector<SDValue, 4> ExtArg;
-        ExtArg = Extend_8_to_32(SrcVT, Source, DAG, DL, DataTypeVal,
-                                SrcIsUnsigned && DestIsUnsigned);
+        if (!OneVector)
+          ExtArg = Extend_8_to_32(SrcVT, Source, DAG, DL, DataTypeVal,
+                                  SrcIsUnsigned && DestIsUnsigned);
         SDValue conv0, conv1, conv2, conv3;
         if (SrcIsUnsigned && DestIsUnsigned) {
           conv0 = DAG.getNode(ISD::BITCAST, DL, qVT, ExtArg[0]);
@@ -9404,7 +9620,7 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
     }
   assert(false && "Conversion is not considered");
   return SDValue();
-}
+  }
 
 SDValue TPCTargetLowering::lowerTPC_CONVERT(SDValue Op,
                                             SelectionDAG &DAG) const {
@@ -9432,7 +9648,9 @@ SDValue TPCTargetLowering::lowerTPC_CONVERT_LINEAR(SDValue Op,
   SDValue Predicate = Op.getOperand(5);
   SDValue Polarity = Op.getOperand(6);
   return ConversionEntity(DestVT, Source, DataType, Switches, Income, Predicate,
-                          Polarity, DAG, DL, false);
+                          Polarity, DAG, DL, /*IsSwizzle=*/false,
+                          /*ShiftForInt=*/nullptr, /*Onlysub_0=*/false,
+                          getUsedRegisters(Op));
 }
 
 SDValue TPCTargetLowering::lowerTPC_CONVERT_INT(SDValue Op,

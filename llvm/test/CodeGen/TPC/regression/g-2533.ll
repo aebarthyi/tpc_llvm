@@ -77,5 +77,5 @@ attributes #2 = { nounwind writeonly }
 !10 = !DILocation(line: 10, column: 3, scope: !8)
 
 
-; GAUDIX:  convert.f16 target_type=fp32  %V{{[0-9]+}}, %V{{[0-9]+}}  
-; GAUDIX-NOT: all_lanes
+; GAUDIX-COUNT-2: convert.f16 all_lanes target_type=fp32 %D{{[0-9]+}}, %V{{[0-9]+}}
+; GAUDIX-NOT: convert.f16

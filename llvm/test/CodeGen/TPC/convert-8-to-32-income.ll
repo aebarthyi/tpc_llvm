@@ -1,20 +1,35 @@
 ; RUN: llc -march=tpc -mcpu=gaudi2 -O2 %s -o - | FileCheck %s
 
-; An 8-bit to 32-bit conversion unpacks each quarter of the bytes into byte 0
-; of the 32-bit lanes. A convert reads only that byte, so the other bytes of
-; the unpack's income can be anything: no register is zeroed for it. From
-; unsigned to unsigned, the unpacked lanes are the result, and the income
-; stays zero.
+; An 8-bit to 32-bit conversion of which one vector is used unpacks its bytes
+; into byte 0 of the 32-bit lanes. A convert reads only that byte, so the other
+; bytes of the unpack's income can be anything: no register is zeroed for it.
+; From unsigned to unsigned, the unpacked lanes are the result, and the income
+; stays zero. With all the vectors used, one convert of all lanes writes them,
+; which needs no zero either.
 
 ; CHECK-LABEL: fp8_to_f32:
 ; CHECK-NOT: mov.i8
-; CHECK-COUNT-4: unpack.f8_143
-; CHECK-NOT: mov.i8
+; CHECK: convert.f8_143 all_lanes target_type=fp32
+; CHECK-NOT: {{mov.i8|convert}}
 ; CHECK: halt
 
 ; CHECK-LABEL: u8_to_u32:
-; CHECK-COUNT-4: mov.i8 %V{{[0-9]+}}, 0x0
-; CHECK: unpack.u8
+; CHECK-NOT: mov.i8
+; CHECK: convert.u8 all_lanes target_type=uint32
+; CHECK-NOT: {{mov.i8|convert}}
+; CHECK: halt
+
+; CHECK-LABEL: fp8_to_f32_one:
+; CHECK-NOT: mov.i8
+; CHECK-COUNT-2: unpack.u8
+; CHECK-NOT: mov.i8
+; CHECK: convert.f8_143 target_type=fp32
+; CHECK: halt
+
+; CHECK-LABEL: u8_to_u32_one:
+; CHECK-COUNT-2: mov.i8 %V{{[0-9]+}}, 0x0
+; CHECK-COUNT-2: unpack.u8
+; CHECK-NOT: convert
 ; CHECK: halt
 
 define void @fp8_to_f32() #0 {
@@ -45,6 +60,25 @@ entry:
   tail call void @llvm.tpc.st.tnsr.v64i32(<5 x i32> <i32 64, i32 1, i32 0, i32 0, i32 0>, i8 1, <64 x i32> %v9, i32 0, i1 true, i1 false)
   tail call void @llvm.tpc.st.tnsr.v64i32(<5 x i32> <i32 128, i32 1, i32 0, i32 0, i32 0>, i8 1, <64 x i32> %v10, i32 0, i1 true, i1 false)
   tail call void @llvm.tpc.st.tnsr.v64i32(<5 x i32> <i32 192, i32 1, i32 0, i32 0, i32 0>, i8 1, <64 x i32> %v11, i32 0, i1 true, i1 false)
+  ret void
+}
+
+define void @fp8_to_f32_one() #0 {
+entry:
+  %v0 = tail call <256 x i8> @llvm.tpc.ld.tnsr.v256i8.i1(<5 x i32> zeroinitializer, i8 0, i32 0, <256 x i8> undef, i1 true, i1 false)
+  %v1 = bitcast <256 x i8> %v0 to <256 x f8_143>
+  %v2 = tail call <256 x float> @llvm.tpc.convert.linear.v256f32.v256f8_143.i1(<256 x f8_143> %v1, i8 13, i32 0, <256 x float> undef, i1 true, i1 false)
+  %v4 = shufflevector <256 x float> %v2, <256 x float> poison, <64 x i32> <i32 64, i32 65, i32 66, i32 67, i32 68, i32 69, i32 70, i32 71, i32 72, i32 73, i32 74, i32 75, i32 76, i32 77, i32 78, i32 79, i32 80, i32 81, i32 82, i32 83, i32 84, i32 85, i32 86, i32 87, i32 88, i32 89, i32 90, i32 91, i32 92, i32 93, i32 94, i32 95, i32 96, i32 97, i32 98, i32 99, i32 100, i32 101, i32 102, i32 103, i32 104, i32 105, i32 106, i32 107, i32 108, i32 109, i32 110, i32 111, i32 112, i32 113, i32 114, i32 115, i32 116, i32 117, i32 118, i32 119, i32 120, i32 121, i32 122, i32 123, i32 124, i32 125, i32 126, i32 127>
+  tail call void @llvm.tpc.st.tnsr.v64f32(<5 x i32> <i32 64, i32 0, i32 0, i32 0, i32 0>, i8 1, <64 x float> %v4, i32 0, i1 true, i1 false)
+  ret void
+}
+
+define void @u8_to_u32_one() #0 {
+entry:
+  %v0 = tail call <256 x i8> @llvm.tpc.ld.tnsr.v256i8.i1(<5 x i32> zeroinitializer, i8 0, i32 0, <256 x i8> undef, i1 true, i1 false)
+  %v7 = tail call <256 x i32> @llvm.tpc.convert.linear.v256i32.v256i8.i1(<256 x i8> %v0, i8 5, i32 768, <256 x i32> undef, i1 true, i1 false)
+  %v9 = shufflevector <256 x i32> %v7, <256 x i32> poison, <64 x i32> <i32 64, i32 65, i32 66, i32 67, i32 68, i32 69, i32 70, i32 71, i32 72, i32 73, i32 74, i32 75, i32 76, i32 77, i32 78, i32 79, i32 80, i32 81, i32 82, i32 83, i32 84, i32 85, i32 86, i32 87, i32 88, i32 89, i32 90, i32 91, i32 92, i32 93, i32 94, i32 95, i32 96, i32 97, i32 98, i32 99, i32 100, i32 101, i32 102, i32 103, i32 104, i32 105, i32 106, i32 107, i32 108, i32 109, i32 110, i32 111, i32 112, i32 113, i32 114, i32 115, i32 116, i32 117, i32 118, i32 119, i32 120, i32 121, i32 122, i32 123, i32 124, i32 125, i32 126, i32 127>
+  tail call void @llvm.tpc.st.tnsr.v64i32(<5 x i32> <i32 64, i32 1, i32 0, i32 0, i32 0>, i8 1, <64 x i32> %v9, i32 0, i1 true, i1 false)
   ret void
 }
 

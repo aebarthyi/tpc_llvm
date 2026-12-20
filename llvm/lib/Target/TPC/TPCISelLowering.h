@@ -297,11 +297,9 @@ namespace llvm {
                       bool DestIsUnsigned, bool SrcIsUnsigned) const;
     SDValue ConversionEntity(
         EVT DestVT, SDValue Source, SDValue DataType, SDValue Switches,
-        SDValue Income, SDValue Predicate, SDValue Polarity,
-                             SelectionDAG &DAG, const SDLoc &DL,
-                             bool IsSwizzle = true,
-                             SDValue *ShiftForInt = nullptr,
-                             bool Onlysub_0 = false) const;
+        SDValue Income, SDValue Predicate, SDValue Polarity, SelectionDAG &DAG,
+        const SDLoc &DL, bool IsSwizzle = true, SDValue *ShiftForInt = nullptr,
+        bool Onlysub_0 = false, unsigned UsedRegisters = ~0u) const;
 
     SDValue FormFpNumScalar(SDValue Op1, SDValue Op2, SDValue Op3,
                             SelectionDAG &DAG, SDLoc &DL) const;

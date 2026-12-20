@@ -3,8 +3,8 @@
 
 // Where the predicate is false, the result is the income. Every instruction of
 // the conversion was predicated instead, the ones before the last without the
-// income, and the result was whatever their registers held. Now the income is
-// moved over the result of a conversion without predicate.
+// income, and the result was whatever their registers held. Now only the last
+// one is, or a move of the income over the result.
 
 void main(tensor in, tensor key, tensor out, int p) {
   int5 c = {0};
@@ -26,9 +26,9 @@ void main(tensor in, tensor key, tensor out, int p) {
 }
 
 // CHECK-LABEL: main:
-// CHECK-NOT:   {{(unpack|mov_dg|mov_g|convert.i8) .*%SP}}
-// CHECK:       mov %V{{[0-9]+}}, %V{{[0-9]+}}, !%SP1
-// CHECK:       mov %V{{[0-9]+}}, %V{{[0-9]+}}, !%SP1
+// CHECK-NOT:   {{(unpack|mov_dg|mov_g) .*%SP}}
+// CHECK:       convert.i8 all_lanes target_type=int16 rhne %D0, %V{{[0-9]+}}, %SP1
+// CHECK-NOT:   {{(convert|unpack|mov_dg|mov_g) }}
 // CHECK:       halt
 
 // NARROW-LABEL: main:

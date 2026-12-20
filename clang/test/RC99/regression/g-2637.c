@@ -1,8 +1,8 @@
 // RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu gaudi   %s  -o -  | FileCheck --check-prefixes=CHECK %s
 // RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu gaudib   %s  -o -  | FileCheck --check-prefixes=CHECK %s
 // RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu greco   %s  -o -  | FileCheck --check-prefixes=CHECK %s
-// RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu gaudi2  %s  -o -  | FileCheck --check-prefixes=CHECK %s
-// RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu doron1  %s  -o -  | FileCheck --check-prefixes=CHECK %s
+// RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu gaudi2  %s  -o -  | FileCheck --check-prefixes=GEN4 %s
+// RUN: %codegen -S -O1 -triple tpc-none-none -std=rc99 -target-cpu doron1  %s  -o -  | FileCheck --check-prefixes=GEN4 %s
 #define ANYCAST_TGT 1
 
 short128_pair_t cast_i16_to_32bits_lin_order(short128 x)
@@ -60,3 +60,8 @@ void main(int mem_inp, int mem_out, int shift) {
 
 // CHECK: convert.i16 target_type=int32 rhaz %V
 // CHECK-NOT: all_lanes
+
+// On gaudi2 and later, moves put the source in the order in which one convert
+// of all lanes leaves the result linear.
+// GEN4: convert.i16 all_lanes target_type=int32 rhaz %D{{[0-9]+}}, %V
+// GEN4-NOT: convert

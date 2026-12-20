@@ -5,8 +5,8 @@
 // a phi carried from one iteration to the next, although each iteration
 // writes dimensions 0 and 1 before it reads them. With the phi, the
 // MachinePipeliner finds no schedule up to 10 cycles above the lower bound
-// (45, the vector slot). Scheduled again with each iteration's chain of
-// set_indx starting from the int5 the loop starts with, it finds one at 45
+// (31, the vector slot). Scheduled again with each iteration's chain of
+// set_indx starting from the int5 the loop starts with, it finds one at 31
 // (TPCModuloScheduling.cpp, uncarryCoordinates). The body decodes e4m3fn
 // codes, as tpc-mx.h does; difftest uncarried_coordinate_rows.c runs it.
 
@@ -41,7 +41,7 @@ void main(tensor codes, tensor out) {
   }
 }
 
-// CHECK: remark: Schedule found with Initiation Interval: 45
+// CHECK: remark: Schedule found with Initiation Interval: 31,
 // CHECK: remark: Pipelined succesfully!
 // CARRIED: remark: Unable to find schedule
 // CARRIED-NOT: Pipelined
