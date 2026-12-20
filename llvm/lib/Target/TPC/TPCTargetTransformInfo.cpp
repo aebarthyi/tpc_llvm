@@ -357,6 +357,25 @@ static VectorPressure estimateVectorPressure(const Loop *L) {
 /// a remainder loop. The copies stay in order (copy k reads copy k-1's
 /// value), so a float reduction adds in the same order; what the copies gain
 /// is the overlap of their independent work, such as the loads.
+static cl::opt<unsigned> ChainUnrollPipelinedOps(
+    "tpc-chain-unroll-pipelined-ops", cl::Hidden, cl::init(128),
+    cl::desc("Unroll a loop that runs long enough for the pipeliner only as "
+             "far as its copies have at most this many vector operations, the "
+             "longest initiation interval the pipeliner takes (0: no limit)"));
+
+static cl::opt<unsigned> ChainUnrollPipelinedTrips(
+    "tpc-chain-unroll-pipelined-trips", cl::Hidden, cl::init(32),
+    cl::desc("The least known trip count of such a loop"));
+
+// The operations of a loop's block that take the vector unit.
+static unsigned countVectorOps(const BasicBlock &BB) {
+  return count_if(BB, [](const Instruction &I) {
+    return vectorRegsOf(I.getType()) && !I.mayReadOrWriteMemory() &&
+           !isa<PHINode, CastInst, ShuffleVectorInst, ExtractElementInst,
+                InsertElementInst, ExtractValueInst, InsertValueInst>(I);
+  });
+}
+
 void TPCTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
                                          TTI::UnrollingPreferences &UP,
                                          OptimizationRemarkEmitter *ORE) const {
@@ -440,6 +459,19 @@ void TPCTTIImpl::getUnrollingPreferences(Loop *L, ScalarEvolution &SE,
                     << " trip " << SE.getSmallConstantTripCount(L)
                     << " array bound " << arrayTripBound(*L, SE) << ": count "
                     << Count << "\n");
+  // The pipeliner overlaps the iterations better than copies in order do, but
+  // not when the copies are more than it takes (gemv_mxfp4_f32: 55 cycles an
+  // iteration, 4 copies 220, against 62 unrolled). Its prologue and epilogue
+  // only pay in a loop that is known to run for long: of the kernels whose trip
+  // count is not known, as many lost as won (attn_dec_comb 0.54x, ga_combine8
+  // 1.36x).
+  if (ChainUnrollPipelinedOps && ST->enableMachinePipeliner() &&
+      SE.getSmallConstantTripCount(L) >= ChainUnrollPipelinedTrips) {
+    const unsigned Ops = countVectorOps(*L->getHeader());
+    if (Ops <= ChainUnrollPipelinedOps)
+      while (Count >= 2 && Ops * Count > ChainUnrollPipelinedOps)
+        Count /= 2;
+  }
   if (Count < 2)
     return;
   // The remainder loop needs the trip count: one SCEV cannot compute is no
