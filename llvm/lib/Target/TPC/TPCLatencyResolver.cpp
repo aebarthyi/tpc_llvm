@@ -93,6 +93,7 @@ private:
   int  getBBCycles(MachineBasicBlock* MBB, MachineBasicBlock* Succ);
   void insertDebugNops(MachineBasicBlock& MBB, int numPreNops);
   void fixSmallLoops(MachineBasicBlock& MBB);
+  void reserveLoopDelaySlot(MachineBasicBlock &MBB);
   void fillLoopDelaySlot(MachineBasicBlock& MBB);
   void fillJmpDelaySlot(MachineBasicBlock& MBB);
   void ensureLoopEndAndJmpLatency(MachineBasicBlock& MBB);
@@ -204,14 +205,26 @@ static bool isJmpInstr(const MachineInstr *MI) {
 }
 
 //
+// getStartOfLoop: returns the LOOP instruction that ends MBB, if one does. A NOP
+// may follow it, in its delay slot (reserveLoopDelaySlot).
+//
+static MachineInstr *getStartOfLoop(MachineBasicBlock &MBB) {
+  MachineBasicBlock::iterator I = MBB.end();
+  for (unsigned N = 0; N < 2 && I != MBB.begin(); ++N) {
+    --I;
+    if (TPCII::isLoopInst(I->getDesc()))
+      return I->getOpcode() != TPC::LOOPEND ? &*I : nullptr;
+    if (!isNopInstr(&*I))
+      return nullptr;
+  }
+  return nullptr;
+}
+
+//
 // isStartLoopBlock: returns true MBB is a block that starts HW loop. 
 //
 static bool isStartLoopBlock(MachineBasicBlock& MBB) {
-  MachineInstr& MI = *(--(MBB.end()));
-  if (TPCII::isLoopInst(MI.getDesc()) && (MI.getOpcode() != TPC::LOOPEND)) {
-    return true;
-  }
-  return false;
+  return getStartOfLoop(MBB) != nullptr;
 }
 
 //
@@ -303,6 +316,9 @@ bool TPCLatencyResolver::runOnMachineFunction(MachineFunction &Fn) {
   }
 
   resolveFunctionLatency(Fn);
+
+  for (auto &MBB : Fn)
+    reserveLoopDelaySlot(MBB);
 
   for (auto &MBB : Fn) {
     if (!MBB.empty()) {
@@ -1518,7 +1534,7 @@ bool TPCLatencyResolver::resolveCrossBlockLatency(MachineBasicBlock& MBB,
             if (!check_only) {
               LLVM_DEBUG(dbgs() << "     NOP(" << NumPreNops << ") inserted at end of BB#" << PredBB->getNumber() << "\n");
               for (int j = 0; j < NumPreNops; ++j) {
-                TII->insertNoop(*PredBB, --(PredBB->end()));
+                TII->insertNoop(*PredBB, getStartOfLoop(*PredBB)->getIterator());
               }
             } else {
               LLVM_DEBUG(dbgs() << "   NOP(" << NumPreNops << ") would be inserted at end of BB#" << PredBB->getNumber() << "\n");
@@ -1837,6 +1853,19 @@ static bool CheckJmpDelayInstr(MachineInstr &MI, MachineInstr &JumpMI) {
   return true;
 }
 
+// The delay slot of a LOOP without an instruction before it that could go there
+// holds a NOP. It is inserted before the latencies between blocks are resolved,
+// which then count it: the NOPs they would need instead go to the start of the
+// loop's body, if what they wait for is further up, and run in every iteration.
+void TPCLatencyResolver::reserveLoopDelaySlot(MachineBasicBlock &MBB) {
+  MachineInstr *LoopMI = MBB.empty() ? nullptr : getStartOfLoop(MBB);
+  if (!LoopMI || LoopMI != &MBB.back())
+    return;
+  MachineInstr *CandMI = getDelayCandidate(*LoopMI);
+  if (!CandMI || DisableDelaySlotUtilization || !CheckDelayInstr(*CandMI, *LoopMI))
+    TII->insertNoop(MBB, MBB.end());
+}
+
 void TPCLatencyResolver::fillLoopDelaySlot(MachineBasicBlock& MBB) {
   MachineInstr * LoopMI = nullptr;
   MachineInstr * CandMI = nullptr;
@@ -1850,7 +1879,8 @@ void TPCLatencyResolver::fillLoopDelaySlot(MachineBasicBlock& MBB) {
     }
   }
 
-  if (!LoopMI) {
+  if (!LoopMI || LoopMI != &MBB.back()) {
+    // No LOOP, or its delay slot holds a NOP already (reserveLoopDelaySlot).
     return;
   }
   LLVM_DEBUG(dbgs() << "Filling Loop Delay Slot in BB#" << MBB.getNumber() << "\n");
