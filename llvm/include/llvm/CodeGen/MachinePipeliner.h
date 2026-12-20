@@ -394,6 +394,8 @@ public:
     BAA.enableCrossIterationMode();
   }
 
+  const LiveIntervals &getLiveIntervals() const { return LIS; }
+
   void schedule() override;
   void finishBlock() override;
 
@@ -719,6 +721,11 @@ public:
   /// current state to reflect that change.
   LLVM_ABI void reserveResources(SUnit &SU, int Cycle);
 
+  /// Undo reserveResources. \p Others are the other machine instructions with
+  /// resources in the same slot.
+  LLVM_ABI void unreserveResources(SUnit &SU, int Cycle,
+                                   ArrayRef<SUnit *> Others);
+
   LLVM_ABI int calculateResMII() const;
 
   /// Initialize resources with the initiation interval II.
@@ -751,6 +758,9 @@ private:
   /// The initiation interval (II) for the schedule.
   int InitiationInterval = 0;
 
+  /// Whether iterative modulo scheduling made it, not the swing order.
+  bool Iterative = false;
+
   /// Target machine information.
   const TargetSubtargetInfo &ST;
 
@@ -766,6 +776,7 @@ public:
 
   void reset() {
     ScheduledInstrs.clear();
+    Iterative = false;
     InstrToCycle.clear();
     FirstCycle = 0;
     LastCycle = 0;
@@ -804,6 +815,9 @@ public:
 
   /// Return the stage for a scheduled instruction.  Return -1 if
   /// the instruction has not been scheduled.
+  void setIterative() { Iterative = true; }
+  bool isIterative() const { return Iterative; }
+
   int stageScheduled(SUnit *SU) const {
     std::map<SUnit *, int>::const_iterator it = InstrToCycle.find(SU);
     if (it == InstrToCycle.end())

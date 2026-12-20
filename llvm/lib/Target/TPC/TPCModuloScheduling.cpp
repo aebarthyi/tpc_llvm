@@ -43,12 +43,13 @@
 #include "TPCTargetMachine.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/CodeGen/LiveIntervals.h"
 #include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineLoopInfo.h"
-#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/MachinePipeliner.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/ScheduleDAGMutation.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Support/CommandLine.h"
@@ -881,6 +882,7 @@ public:
   }
 
   bool shouldUseSchedule(SwingSchedulerDAG &SSD, SMSchedule &SMS) override;
+  unsigned countLiveVectors(SwingSchedulerDAG &SSD, SMSchedule &SMS) const;
 
   // The compare and the instructions it depends on (the counter's update) go
   // into stage 0, so that each prologue's copy of the compare tells whether
@@ -933,6 +935,19 @@ static cl::opt<int> UnrollAdvantage(
              "iteration is at most the pipelined loop's initiation interval "
              "less this percentage"));
 
+// What a schedule of the iterative search (MachinePipeliner.cpp,
+// IterativeScheduler) has to meet. The swing order found none for these loops:
+// they are the dense ones, where a schedule is tight and its values live long.
+static cl::opt<unsigned> IterativeLiveVectors(
+    "tpc-msched-iterative-live-vectors", cl::Hidden, cl::init(40),
+    cl::desc("The most vector registers a schedule of the iterative search may "
+             "need at a time"));
+
+static cl::opt<unsigned> IterativeGain(
+    "tpc-msched-iterative-gain", cl::Hidden, cl::init(15),
+    cl::desc("The least percentage of the cycles of the loop as it is that a "
+             "schedule of the iterative search must save"));
+
 int TPCPipelinerLoopInfo::getMaxMII(int Default) const { return MaxMII; }
 
 // First the loop is scheduled as it is. When that schedule misses the lower
@@ -968,6 +983,74 @@ bool TPCPipelinerLoopInfo::retrySchedule(bool Found, unsigned II,
   default:
     return false;
   }
+}
+
+// The most vector registers that hold a value in one cycle of the kernel.
+unsigned TPCPipelinerLoopInfo::countLiveVectors(SwingSchedulerDAG &SSD,
+                                                SMSchedule &SMS) const {
+  const MachineBasicBlock *Loop = Comp->getParent();
+  const TargetRegisterInfo &TRI = *MRI.getTargetRegisterInfo();
+  const int II = SMS.getInitiationInterval();
+  // 1, 2 or 4 for a VRF, DRF or ARF; 0 for scalars and coordinates.
+  auto Vectors = [&](Register Reg) -> unsigned {
+    const unsigned Bits = TRI.getRegSizeInBits(*MRI.getRegClass(Reg));
+    return Bits % 2048 ? 0 : Bits / 2048;
+  };
+  auto Cycle = [&](SUnit *SU) {
+    return SMS.stageScheduled(SU) * II + int(SMS.cycleScheduled(SU));
+  };
+  // The cycle of the last use of each value, in later iterations through phis.
+  DenseMap<Register, int> LastUse;
+  for (SUnit &SU : SSD.SUnits) {
+    if (SU.getInstr()->isPHI())
+      continue;
+    for (const MachineOperand &MO : SU.getInstr()->uses()) {
+      if (!MO.isReg() || !MO.getReg().isVirtual() || MO.isUndef() ||
+          !Vectors(MO.getReg()))
+        continue;
+      Register Reg = MO.getReg();
+      int Use = Cycle(&SU);
+      const MachineInstr *Def = MRI.getVRegDef(Reg);
+      for (unsigned Phis = 0;
+           Def && Def->isPHI() && Def->getParent() == Loop && Phis < 4;
+           ++Phis) {
+        Use += II;
+        for (unsigned I = 1; I + 1 < Def->getNumOperands(); I += 2)
+          if (Def->getOperand(I + 1).getMBB() == Loop)
+            Reg = Def->getOperand(I).getReg();
+        Def = MRI.getVRegDef(Reg);
+      }
+      int &Last = LastUse.try_emplace(Reg, Use).first->second;
+      Last = std::max(Last, Use);
+    }
+  }
+  // Values from before the loop hold a register all the time, whether the loop
+  // uses them or they are live through it. The undefined income of an
+  // instruction that writes every lane takes none.
+  unsigned Throughout = 0;
+  const LiveIntervals &LIS = SSD.getLiveIntervals();
+  for (unsigned I = 0, E = MRI.getNumVirtRegs(); I != E; ++I) {
+    const Register Reg = Register::index2VirtReg(I);
+    const MachineInstr *Def = MRI.getVRegDef(Reg);
+    if (!Def || Def->getParent() == Loop || Def->isImplicitDef() ||
+        !Vectors(Reg))
+      continue;
+    if (LastUse.contains(Reg) ||
+        (LIS.hasInterval(Reg) && LIS.isLiveInToMBB(LIS.getInterval(Reg), Loop)))
+      Throughout += Vectors(Reg);
+  }
+  std::vector<unsigned> Live(II, Throughout);
+  for (const auto &[Reg, Last] : LastUse) {
+    MachineInstr *Def = MRI.getVRegDef(Reg);
+    SUnit *SU = Def && Def->getParent() == Loop ? SSD.getSUnit(Def) : nullptr;
+    if (!SU)
+      continue;
+    for (int C = Cycle(SU); C < Last; ++C)
+      Live[C % II] += Vectors(Reg);
+  }
+  LLVM_DEBUG(dbgs() << "Live vectors " << *max_element(Live) << ", invariant "
+                    << Throughout << "\n");
+  return *max_element(Live);
 }
 
 bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
@@ -1083,6 +1166,14 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
     Use = false;
   // Without the unroller, the kernel must beat the loop as it is.
   if (Pipelined >= Rolled)
+    Use = false;
+  // The iterative search finds a schedule for nearly every loop, some at a
+  // cycle or two less than the loop as it is, which the prologue and epilogue
+  // cost (gdn_state_commit_f32: 38 against 39, 0.96x), and some that need more
+  // registers than there are (gdn_f32: 43 vectors, 0.86x for the spills).
+  if (Use && SMS.isIterative() &&
+      (Pipelined * 100 > Rolled * (100 - IterativeGain) ||
+       countLiveVectors(SSD, SMS) > IterativeLiveVectors))
     Use = false;
   if (Use) {
     Reslotted.clear();

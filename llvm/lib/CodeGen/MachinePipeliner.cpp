@@ -181,6 +181,12 @@ static cl::opt<int> SwpIISearchRange("pipeliner-ii-search-range",
                                      cl::desc("Range to search for II"),
                                      cl::Hidden, cl::init(10));
 
+static cl::opt<unsigned> SwpIterativeBudget(
+    "pipeliner-iterative-budget", cl::Hidden, cl::init(12),
+    cl::desc("When the swing order finds no schedule at an initiation "
+             "interval, search with iterative modulo scheduling, placing this "
+             "many times as many nodes as the loop has (0: do not)"));
+
 static cl::opt<bool>
     LimitRegPressure("pipeliner-register-pressure", cl::Hidden, cl::init(false),
                      cl::desc("Limit register pressure of scheduled loop"));
@@ -2792,6 +2798,192 @@ void SwingSchedulerDAG::computeNodeOrder(NodeSetType &NodeSets) {
   });
 }
 
+namespace {
+/// Iterative modulo scheduling (B. R. Rau, MICRO 1994), from the last nodes to
+/// the first. The swing order places each node once: where two paths share
+/// their first node and one has slack, that node may go as late as this one
+/// allows, which leaves no cycle for the rest of the other at any interval, and
+/// in a loop that fills a functional unit a single taken slot ends the search.
+/// Here a node that finds its slots taken removes another, which is placed
+/// again later.
+class IterativeScheduler {
+  const SwingSchedulerDDG &DDG;
+  const TargetInstrInfo &TII;
+  std::vector<SUnit> &SUnits;
+  const int II;
+  ResourceManager Resources;
+  std::vector<SmallVector<SUnit *, 8>> Slots;
+  // The longest path to each node, and the cycle it is or was last in.
+  std::vector<int> Depth, Cycle;
+  BitVector Placed, Seen;
+
+  SmallVector<SUnit *, 8> &slot(int C) { return Slots[((C % II) + II) % II]; }
+  bool isFree(const SUnit *SU) const {
+    return TII.isZeroCost(SU->getInstr()->getOpcode());
+  }
+
+  bool computeDepths() {
+    for (unsigned Pass = 0; Pass <= SUnits.size(); ++Pass) {
+      bool Changed = false;
+      for (SUnit &SU : SUnits)
+        for (const auto &E : DDG.getOutEdges(&SU)) {
+          if (E.getDst()->isBoundaryNode())
+            continue;
+          const int D = Depth[SU.NodeNum] + int(E.getLatency()) -
+                        int(E.getDistance()) * II;
+          int &Old = Depth[E.getDst()->NodeNum];
+          if (D > Old) {
+            Old = D;
+            Changed = true;
+          }
+        }
+      if (!Changed)
+        return true;
+    }
+    // A recurrence longer than the interval.
+    return false;
+  }
+
+  void remove(SUnit *SU) {
+    const int C = Cycle[SU->NodeNum];
+    Placed.reset(SU->NodeNum);
+    if (isFree(SU))
+      return;
+    auto &Slot = slot(C);
+    Slot.erase(find(Slot, SU));
+    Resources.unreserveResources(*SU, C, Slot);
+  }
+
+  void place(SUnit *SU, int C) {
+    if (!isFree(SU)) {
+      // Remove the one node that makes room and is the easiest to place again,
+      // or all of them.
+      while (!Resources.canReserveResources(*SU, C)) {
+        SmallVector<SUnit *, 8> Others(slot(C));
+        assert(!Others.empty() && "An empty slot without room");
+        sort(Others, [&](const SUnit *A, const SUnit *B) {
+          return std::pair(Depth[A->NodeNum], A->NodeNum) <
+                 std::pair(Depth[B->NodeNum], B->NodeNum);
+        });
+        SUnit *Victim = Others.front();
+        for (SUnit *Other : Others) {
+          const int OtherCycle = Cycle[Other->NodeNum];
+          remove(Other);
+          const bool Fits = Resources.canReserveResources(*SU, C);
+          Resources.reserveResources(*Other, OtherCycle);
+          slot(C).push_back(Other);
+          Placed.set(Other->NodeNum);
+          if (Fits) {
+            Victim = Other;
+            break;
+          }
+        }
+        remove(Victim);
+      }
+      Resources.reserveResources(*SU, C);
+      slot(C).push_back(SU);
+    }
+    Cycle[SU->NodeNum] = C;
+    Placed.set(SU->NodeNum);
+    Seen.set(SU->NodeNum);
+    // Predecessors that are too late now have to move.
+    for (const auto &E : DDG.getInEdges(SU)) {
+      SUnit *Pred = E.getSrc();
+      if (!Pred->isBoundaryNode() && Pred != SU && Placed.test(Pred->NodeNum) &&
+          Cycle[Pred->NodeNum] + int(E.getLatency()) -
+                  int(E.getDistance()) * II >
+              C)
+        remove(Pred);
+    }
+  }
+
+public:
+  IterativeScheduler(const SwingSchedulerDDG &DDG,
+                     const TargetSubtargetInfo &ST, ScheduleDAGInstrs &DAG,
+                     int II)
+      : DDG(DDG), TII(*ST.getInstrInfo()), SUnits(DAG.SUnits), II(II),
+        Resources(&ST, &DAG), Slots(II), Depth(SUnits.size(), 0),
+        Cycle(SUnits.size(), 0), Placed(SUnits.size()), Seen(SUnits.size()) {
+    Resources.init(II);
+  }
+
+  /// The nodes with their cycles, in this order, or nothing.
+  std::vector<std::pair<int, SUnit *>> run(unsigned Budget) {
+    if (!computeDepths())
+      return {};
+    const int Last = *max_element(Depth);
+    std::vector<SUnit *> Order;
+    for (SUnit &SU : SUnits)
+      Order.push_back(&SU);
+    stable_sort(Order, [&](const SUnit *A, const SUnit *B) {
+      return Depth[A->NodeNum] > Depth[B->NodeNum] ||
+             (Depth[A->NodeNum] == Depth[B->NodeNum] &&
+              A->NodeNum > B->NodeNum);
+    });
+    while (!Placed.all()) {
+      if (!Budget--)
+        return {};
+      SUnit *SU = *find_if(
+          Order, [&](const SUnit *S) { return !Placed.test(S->NodeNum); });
+      int Late = INT_MAX;
+      for (const auto &E : DDG.getOutEdges(SU)) {
+        const SUnit *Succ = E.getDst();
+        if (!Succ->isBoundaryNode() && Succ != SU && Placed.test(Succ->NodeNum))
+          Late = std::min(Late, Cycle[Succ->NodeNum] - int(E.getLatency()) +
+                                    int(E.getDistance()) * II);
+      }
+      if (Late == INT_MAX)
+        Late = Last;
+      int C = Late;
+      while (C > Late - II && !isFree(SU) &&
+             !Resources.canReserveResources(*SU, C))
+        --C;
+      // No room: take it, earlier each time.
+      if (C == Late - II)
+        C = Seen.test(SU->NodeNum) ? std::min(Late, Cycle[SU->NodeNum] - 1)
+                                   : Late;
+      place(SU, C);
+    }
+    std::vector<std::pair<int, SUnit *>> Result;
+    for (SUnit &SU : SUnits)
+      Result.emplace_back(Cycle[SU.NodeNum], &SU);
+    stable_sort(Result, less_first());
+    return Result;
+  }
+};
+} // namespace
+
+/// Fill \p Schedule with what IterativeScheduler finds at \p II. Each node has
+/// to pass the checks that one of the swing order does.
+static bool scheduleIteratively(SMSchedule &Schedule, SwingSchedulerDAG &DAG,
+                                const MachineFunction &MF, int II) {
+  Schedule.reset();
+  Schedule.setInitiationInterval(II);
+  Schedule.setIterative();
+  const auto Cycles =
+      IterativeScheduler(*DAG.getDDG(), MF.getSubtarget(), DAG, II)
+          .run(SwpIterativeBudget * DAG.SUnits.size());
+  const bool Found =
+      !Cycles.empty() &&
+      all_of(Cycles,
+             [&](const auto &Node) {
+               const auto [Cycle, SU] = Node;
+               int EarlyStart = INT_MIN;
+               int LateStart = INT_MAX;
+               Schedule.computeStart(SU, &EarlyStart, &LateStart, II, &DAG);
+               return EarlyStart <= Cycle && Cycle <= LateStart &&
+                      Schedule.insert(SU, Cycle, Cycle, II);
+             }) &&
+      (SwpMaxStages <= -1 ||
+       Schedule.getMaxStageCount() <= (unsigned)SwpMaxStages);
+  LLVM_DEBUG(dbgs() << "Iterative search at " << II << ": "
+                    << (Cycles.empty() ? "out of budget"
+                        : Found        ? "found"
+                                       : "not valid")
+                    << "\n");
+  return Found;
+}
+
 /// Process the nodes in the computed order and create the pipelined schedule
 /// of the instructions, if possible. Return true if a schedule is found.
 bool SwingSchedulerDAG::schedulePipeline(SMSchedule &Schedule) {
@@ -2808,6 +3000,21 @@ bool SwingSchedulerDAG::schedulePipeline(SMSchedule &Schedule) {
         std::make_unique<HighRegisterPressureDetector>(Loop.getHeader(), MF);
     HRPDetector->init(RegClassInfo);
   }
+  // The checks of a complete schedule.
+  auto IsValid = [&]() {
+    // Validate it against the validation-only dependencies.
+    if (!DDG->isValidSchedule(Schedule))
+      return false;
+    // Ensure non-pipelined instructions are in stage 0.
+    if (!Schedule.normalizeNonPipelinedInstructions(this, LoopPipelinerInfo))
+      return false;
+    if (!Schedule.isValidSchedule(this))
+      return false;
+    // If the option is enabled, check if the schedule might generate additional
+    // register spills/fills.
+    return !LimitRegPressure ||
+           !HRPDetector->detect(this, Schedule, Schedule.getMaxStageCount());
+  };
   // Keep increasing II until a valid schedule is found.
   for (unsigned II = MII; II <= MAX_II && !scheduleFound; ++II) {
     Schedule.reset();
@@ -2873,26 +3080,16 @@ bool SwingSchedulerDAG::schedulePipeline(SMSchedule &Schedule) {
       });
     } while (++NI != NE && scheduleFound);
 
-    // If a schedule is found, validate it against the validation-only
-    // dependencies.
-    if (scheduleFound)
-      scheduleFound = DDG->isValidSchedule(Schedule);
-
-    // If a schedule is found, ensure non-pipelined instructions are in stage 0
-    if (scheduleFound)
-      scheduleFound =
-          Schedule.normalizeNonPipelinedInstructions(this, LoopPipelinerInfo);
-
-    // If a schedule is found, check if it is a valid schedule too.
-    if (scheduleFound)
-      scheduleFound = Schedule.isValidSchedule(this);
-
-    // If a schedule was found and the option is enabled, check if the schedule
-    // might generate additional register spills/fills.
-    if (scheduleFound && LimitRegPressure)
-      scheduleFound =
-          !HRPDetector->detect(this, Schedule, Schedule.getMaxStageCount());
+    scheduleFound = scheduleFound && IsValid();
   }
+
+  // The swing order may leave a node no cycle at any II. Where it finds a
+  // schedule, a shorter II is not worth the search: the values of a tighter
+  // schedule live longer, which takes more copies of the kernel and more
+  // registers, and a short loop may not reach it.
+  for (unsigned II = MII; II <= MAX_II && !scheduleFound && SwpIterativeBudget;
+       ++II)
+    scheduleFound = scheduleIteratively(Schedule, *this, MF, II) && IsValid();
 
   LLVM_DEBUG(dbgs() << "Schedule Found? " << scheduleFound
                     << " (II=" << Schedule.getInitiationInterval()
@@ -4014,6 +4211,22 @@ void ResourceManager::reserveResources(SUnit &SU, int Cycle) {
       dbgs() << "reserveResources: done!\n\n";
     }
   });
+}
+
+void ResourceManager::unreserveResources(SUnit &SU, int Cycle,
+                                         ArrayRef<SUnit *> Others) {
+  if (UseDFA) {
+    // The automaton has no way back.
+    DFAPacketizer &DFA =
+        *DFAResources[positiveModulo(Cycle, InitiationInterval)];
+    DFA.clearResources();
+    for (SUnit *Other : Others)
+      DFA.reserveResources(&Other->getInstr()->getDesc());
+    return;
+  }
+  const MCSchedClassDesc *SCDesc = DAG->getSchedClass(&SU);
+  if (SCDesc->isValid())
+    unreserveResources(SCDesc, Cycle);
 }
 
 void ResourceManager::reserveResources(const MCSchedClassDesc *SCDesc,

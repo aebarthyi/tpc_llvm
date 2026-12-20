@@ -1,4 +1,4 @@
-// RUN: %tpc_clang -march=gaudi2 -O2 -S -mllvm -unroll-runtime-shared-counter=false %s -o - | FileCheck %s
+// RUN: %tpc_clang -march=gaudi2 -O2 -S -mllvm -unroll-runtime-shared-counter=false -mllvm -pipeliner-iterative-budget=0 %s -o - | FileCheck %s
 
 // The IR unroller unrolls this loop, which carries the best score and its
 // index, 4 times at run time. Its counter only counts (niter + 4 ==
@@ -8,7 +8,8 @@
 // i + 4, so the unrolled loop kept a compare and a jump on every iteration
 // (1cat's dflash2_select_path_i64_f32 ran 1.42x slower than without the
 // unroll). i + 3 == n is i + 4 == n + 1: the loop now becomes a LOOP with the
-// boundary moved by 1, and so does its remainder loop.
+// boundary moved by 1, and so does its remainder loop. The pipeliner's
+// iterative search, off here, would take the unrolled loop.
 
 void main(tensor scores, tensor out, int n) {
   int5 c = {0, 0, 0, 0, 0};
