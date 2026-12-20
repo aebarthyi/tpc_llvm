@@ -52,6 +52,8 @@ LIT_DIRS=(
   llvm/test/Transforms/IterationInterleave
   llvm/test/Transforms/LoopTaken
   llvm/test/Transforms/EarlyCSE/TPC
+  llvm/test/Transforms/JumpThreading/TPC
+  llvm/test/Transforms/InstCombine/TPC
 )
 # What those tests run. lit falls back to PATH for a tool the build lacks, so
 # a missing one shows up only on a machine without LLVM installed.
