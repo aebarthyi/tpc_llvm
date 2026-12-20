@@ -546,6 +546,70 @@ static void unvect_instr(Instruction &I, LLVMContext &Ctx)
   }
 }
 
+/// A vector that holds the first element of \p V in all of them, when V gets
+/// it from a scalar or is computed from such vectors element by element.
+static Value *splatFirstElement(Value *V, IRBuilder<> &Builder,
+                                unsigned Depth = 0) {
+  auto *VT = dyn_cast<FixedVectorType>(V->getType());
+  if (!VT || Depth > 4)
+    return nullptr;
+  if (auto *C = dyn_cast<Constant>(V)) {
+    Constant *First = C->getAggregateElement(0U);
+    return First ? ConstantVector::getSplat(VT->getElementCount(), First)
+                 : nullptr;
+  }
+  if (auto *Ins = dyn_cast<InsertElementInst>(V)) {
+    if (!match(Ins->getOperand(2), PatternMatch::m_Zero()))
+      return nullptr;
+    return Builder.CreateVectorSplat(VT->getNumElements(), Ins->getOperand(1));
+  }
+  if (getSplatValue(V))
+    return V;
+  auto *Op = dyn_cast<Instruction>(V);
+  auto *II = dyn_cast<IntrinsicInst>(V);
+  if (!Op || !(isa<BinaryOperator, UnaryOperator>(Op) ||
+               (II && isTriviallyVectorizable(II->getIntrinsicID()))))
+    return nullptr;
+  SmallVector<Value *, 3> Splats;
+  const unsigned NumArgs = II ? II->arg_size() : Op->getNumOperands();
+  for (unsigned I = 0; I != NumArgs; ++I) {
+    Value *Arg = Op->getOperand(I);
+    if (Arg->getType()->isVectorTy()) {
+      Arg = splatFirstElement(Arg, Builder, Depth + 1);
+      if (!Arg)
+        return nullptr;
+    }
+    Splats.push_back(Arg);
+  }
+  Instruction *NewOp = Op->clone();
+  for (unsigned I = 0; I != NumArgs; ++I)
+    NewOp->setOperand(I, Splats[I]);
+  return Builder.Insert(NewOp);
+}
+
+/// Without optimizations, clang leaves the splat of a scalar after what is
+/// computed from it:
+///
+///     %v = insertelement <64 x float> poison, float %x, i64 0
+///     %s = fmul <64 x float> %v, <float 1.5, float poison, ...>
+///     %r = shufflevector %s, poison, zeroinitializer
+///
+/// There is no instruction for such a shuffle of a computed vector, so the
+/// scalar is splatted first.
+static bool splatBeforeComputing(ShuffleVectorInst &Shuffle) {
+  Value *V = Shuffle.getOperand(0);
+  if (!Shuffle.isZeroEltSplat() || Shuffle.getType() != V->getType() ||
+      cast<FixedVectorType>(V->getType())->getNumElements() < 64 ||
+      !isa<BinaryOperator, UnaryOperator, IntrinsicInst>(V))
+    return false;
+  IRBuilder<> Builder(&Shuffle);
+  Value *Splat = splatFirstElement(V, Builder);
+  if (!Splat)
+    return false;
+  Shuffle.replaceAllUsesWith(Splat);
+  return true;
+}
+
 bool TPCSelectorPreshaperLegacyPass::runOnFunction(Function &Func) {
   if (skipFunction(Func))
     return false;
@@ -570,8 +634,13 @@ bool TPCSelectorPreshaperLegacyPass::runOnFunction(Function &Func) {
     for (auto It = BB.begin(), E = BB.end(); It != E; ) {
       Instruction &I = *It;
       ++It;
-      if (auto *Shuffle = dyn_cast<ShuffleVectorInst>(&I))
+      if (auto *Shuffle = dyn_cast<ShuffleVectorInst>(&I)) {
         moveBitcastToSplatScalar(Shuffle);
+        if (splatBeforeComputing(*Shuffle)) {
+          Shuffle->eraseFromParent();
+          continue;
+        }
+      }
 
       // Find intrinsics that we do not lower in selector.
       if (shallExpandIntrinsic(I)) {
@@ -696,7 +765,7 @@ bool TPCSelectorPreshaperLegacyPass::runOnFunction(Function &Func) {
         IRBuilder<> Builder(inse);
         auto opnd1 = I.getOperand(0);
         auto type1 = opnd1->getType();
-        if (FixedVectorType* vt = cast<FixedVectorType>(type1)) {
+        if (FixedVectorType* vt = dyn_cast<FixedVectorType>(type1)) {
           if (vt->getNumElements() >= 64) {
             for (auto Usr : inse->users()) {
               if (auto shuffl = dyn_cast<ShuffleVectorInst>(Usr)) {
@@ -712,7 +781,8 @@ bool TPCSelectorPreshaperLegacyPass::runOnFunction(Function &Func) {
                   for (int iop = 0; iop < nop; iop++) {
                     Value* opnd = Usr->getOperand(iop);
                     Constant* cv = dyn_cast<Constant>(opnd);
-                    FixedVectorType *cvt = cast<FixedVectorType>(opnd->getType());
+                    // (An intrinsic has scalar operands, too.)
+                    FixedVectorType *cvt = dyn_cast<FixedVectorType>(opnd->getType());
                     if (cv&&cvt) {
                       unsigned int veclen = cvt->getNumElements();
                       // check if it is irregular vector {v,u,u.....}
