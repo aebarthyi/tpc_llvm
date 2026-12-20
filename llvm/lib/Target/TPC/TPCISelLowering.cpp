@@ -7687,6 +7687,27 @@ SDValue TPCTargetLowering::ConversionEntity(EVT DestVT, SDValue Source,
 
   if (!IsSwizzle &&
       ConvElCoKind != Split) { // it is not clear what to do with VP
+    // Moves follow the conversions, or each writes a part of the result. A
+    // scalar predicate chooses between the result and the income as a whole:
+    // given to the conversions, it left the income of their parts undefined,
+    // or moved it with the results.
+    if ((is_vector_extend || is_vector_truncate) && !IsVectorPredicate &&
+        !Income.isUndef()) {
+      auto *Known = dyn_cast<ConstantSDNode>(Predicate);
+      auto *Reg = dyn_cast<RegisterSDNode>(Predicate);
+      const bool AlwaysTrue =
+          (Known && Known->isZero() == PolarityVal) ||
+          (Reg && Reg->getReg() == TPC::SPRF_TRUE && !PolarityVal);
+      SDValue Result = ConversionEntity(
+          DestVT, Source, DataType, Switches, DAG.getUNDEF(DestVT),
+          DAG.getRegister(TPC::SPRF_TRUE, MVT::i1),
+          DAG.getTargetConstant(0, DL, MVT::i1), DAG, DL, IsSwizzle,
+          ShiftForInt);
+      if (AlwaysTrue)
+        return Result;
+      return PolarityVal ? DAG.getSelect(DL, DestVT, Predicate, Income, Result)
+                         : DAG.getSelect(DL, DestVT, Predicate, Result, Income);
+    }
     if (is_vector_extend) {
       unsigned work_swi = SwitchVal | TPCII::SW_LANE_0 | TPCII::SW_NUM_LANES;
       if (ConvElCoKind == IntSoft || ConvElCoKind == IntHard) {
