@@ -7,9 +7,10 @@
 // Now the check is computed before the outer loop and there is one jump: the
 // LOOP instruction itself runs no iterations when there are none.
 
-// CHECK:     add.i32 [[N:%S[0-9]+]], %S{{[0-9]+}}, -0x4
+// CHECK-NOT: add.i32 {{.*}}, -0x4
+// CHECK:     cmp_grt.i32 [[P:%SP[0-9]+]], %S{{[0-9]+}}, 0x4
+// CHECK-NOT: cmp_
 // CHECK:     loop 0, %S{{[0-9]+}}, 1, <
-// CHECK-NEXT: cmp_grt.i32 [[P:%SP[0-9]+]], [[N]], 0x0
 // CHECK-NOT: cmp_
 // CHECK:     jmpr {{.*}}[[P]]
 // CHECK:     loop {{.*}}, 1, -2, >

@@ -1264,7 +1264,9 @@ void TPCPipelinerLoopInfo::createRemainingIterationsGreaterCondition(
             : Rel == LoopCounter::GT ? LoopCounter::LT
                                      : LoopCounter::LE;
       Offset = 0;
-    } else if (Offset != 0) {
+    } else if (Offset != 0 &&
+               !(Bound.isImm() && isInt<32>(Bound.getImm() - Offset))) {
+      // (An immediate bound takes the offset below, without an add.)
       C = buildAddImm(MBB, MBB.end(), C, Offset, MRI, TII);
       Offset = 0;
     }
