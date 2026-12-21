@@ -58,6 +58,7 @@ public:
   bool hasControlDependence(const MachineInstr &I, const MachineInstr &J);
   bool hasTPCSpecificDependence(const MachineInstr &I, const MachineInstr &J);
   int produceLatencyHazard(const MachineInstr &I);
+  int maxLatencyHazard(const MachineInstr &I);
   int PacketNum;
 
 protected:

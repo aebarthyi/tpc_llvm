@@ -44,14 +44,10 @@ define dso_local void @main() #0 {
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
-; CHECK-NEXT:    nop
-; CHECK-NEXT:  {
 ; CHECK-NEXT:    convert.i16 target_type=int32 rhne %V{{[0-9]+}}, %V{{[0-9]+}}
 ; CHECK-NEXT:    st_l_v 0x700, %V{{[0-9]+}}
-; CHECK-NEXT:  }
 ; CHECK-NEXT:    st_l_v 0x600, %V{{[0-9]+}}
 ; CHECK-NEXT:    st_l_v 0x500, %V{{[0-9]+}}
-; CHECK-NEXT:    NOP
 ; CHECK-NEXT:    st_l_v 0x400, %V{{[0-9]+}}
 ; CHECK-NEXT:  {
 ; CHECK-NEXT:    halt

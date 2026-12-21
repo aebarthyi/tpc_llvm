@@ -1114,6 +1114,24 @@ void TPCPacketizerList::addNops(MachineBasicBlock *MBB, MachineBasicBlock::itera
 
 void TPCPacketizerList::endPacket(MachineBasicBlock *MBB,
                                   MachineBasicBlock::iterator MI) {
+  // The latency resolver puts NOPs before a packet whose operands are not
+  // ready yet; the packet issues that many cycles later, and so does
+  // everything after it. Without counting them, the instructions after a
+  // stall looked as far from ready as before it, and one that was ready was
+  // put in the next packet with one that waits (mla_union_metadata: an ld_g
+  // ready 3 cycles early waited for a mul.i32).
+  if (!CurrentPacketMIs.empty()) {
+    int Stall = 0;
+    for (MachineInstr *PMI : CurrentPacketMIs)
+      if (MIToSUnit.count(PMI))
+        Stall = std::max(Stall, maxLatencyHazard(*PMI));
+    if (Stall > 0) {
+      PacketNum += Stall;
+      for (MachineInstr *PMI : CurrentPacketMIs)
+        if (SUnit *SU = MIToSUnit[PMI])
+          SU->TopReadyCycle = PacketNum;
+    }
+  }
   if (!CurrentPacketMIs.empty())
     addNops(MBB, MI);
   VLIWPacketizerList::endPacket(MBB, MI);
@@ -1138,6 +1156,18 @@ int TPCPacketizerList::produceLatencyHazard(const MachineInstr &I) {
     }
   }
   return 0;
+}
+
+// The cycles instruction I must wait in the current packet for its slowest
+// operand.
+int TPCPacketizerList::maxLatencyHazard(const MachineInstr &I) {
+  SUnit *SUI = MIToSUnit[const_cast<MachineInstr *>(&I)];
+  int Max = 0;
+  for (const SDep &Dep : SUI->Preds)
+    if (Dep.getKind() == SDep::Data)
+      Max = std::max(Max, int(Dep.getLatency()) -
+                              (PacketNum - int(Dep.getSUnit()->TopReadyCycle)));
+  return Max;
 }
 
 bool TPCPacketizerList::shouldAddToPacket(const MachineInstr &MI) {
