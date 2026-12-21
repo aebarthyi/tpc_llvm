@@ -1,0 +1,149 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=early-machinelicm %s -o - | FileCheck %s
+
+# The guard of the inner loop, in the outer one, branches to its header, so the
+# inner loop has no preheader and machine LICM took nothing out of it. It now
+# splits that edge for an address, which starts the chain of a scalar load
+# (deepseek_v41_logical_mla_decoded: 1.12 times the cycles without). A vector
+# alone does not split it: its setup would cost every launch of a short loop.
+
+# CHECK-LABEL: name: address
+# CHECK:      bb.1:
+# CHECK:        successors: %bb.[[PH:[0-9]+]]({{.*}}), %bb.3
+# CHECK:      bb.[[PH]]:
+# CHECK:        GEN_ADDR_st 3
+# CHECK:      bb.2:
+# CHECK-NOT:    GEN_ADDR_st
+# CHECK:        ST_Gs
+
+# CHECK-LABEL: name: vector
+# CHECK:      bb.1:
+# CHECK:        successors: %bb.2({{.*}}), %bb.3
+# CHECK:      bb.2:
+# CHECK:        SHRvip
+
+# An address taken out of a loop holds one of the eight address registers in it,
+# and cannot be spilled. Four are taken out here: three registers stay free
+# beside it, so that the scalar loads of the loop can overlap (with one free,
+# deepseek_v41_engram_batch waited 31 cycles more in a loop of 66).
+
+# CHECK-LABEL: name: six_addresses
+# CHECK:      bb.5:
+# CHECK-COUNT-4: GEN_ADDR_st
+# CHECK-NOT:    GEN_ADDR_st
+# CHECK:      bb.2:
+# CHECK-COUNT-2: GEN_ADDR_st
+# CHECK-NOT:    GEN_ADDR_st
+# CHECK:      bb.3:
+
+---
+name:            address
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $i2, $s0, $sp1, $sp2, $sp3
+    %0:irf = COPY $i2
+    %1:sprf = COPY $sp1
+    %2:sprf = COPY $sp2
+    %3:sprf = COPY $sp3
+    %5:srf = COPY $s0
+
+  bb.1:
+    successors: %bb.2, %bb.3
+    JMPR %bb.3, %1, -1
+
+  bb.2:
+    successors: %bb.2, %bb.3
+    %4:sprf = COPY $sprf_true
+    %10:adrf = IMPLICIT_DEF
+    %11:adrf = GEN_ADDR_st 3, %0, 0, %10, %4, 0
+    ST_Gs %11, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    JMPR %bb.2, %2, 0
+
+  bb.3:
+    successors: %bb.1, %bb.5
+    JMPR %bb.1, %3, 0
+
+  bb.5:
+    HALTs
+...
+---
+name:            vector
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $i2, $s0, $sp1, $sp2, $sp3
+    %0:irf = COPY $i2
+    %1:sprf = COPY $sp1
+    %2:sprf = COPY $sp2
+    %3:sprf = COPY $sp3
+    %5:srf = COPY $s0
+
+  bb.1:
+    successors: %bb.2, %bb.3
+    JMPR %bb.3, %1, -1
+
+  bb.2:
+    successors: %bb.2, %bb.3
+    %4:sprf = COPY $sprf_true
+    %10:vrf = COPY $v_lane_id_8
+    %11:vrf = IMPLICIT_DEF
+    %12:vrf = SHRvip %10, 2, 4, 0, %11, $sprf_true, 0
+    FAKE_USE %12
+    JMPR %bb.2, %2, 0
+
+  bb.3:
+    successors: %bb.1, %bb.5
+    JMPR %bb.1, %3, 0
+
+  bb.5:
+    HALTs
+...
+---
+name:            six_addresses
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $i2, $s0, $sp1, $sp2, $sp3
+    %0:irf = COPY $i2
+    %1:sprf = COPY $sp1
+    %2:sprf = COPY $sp2
+    %3:sprf = COPY $sp3
+    %5:srf = COPY $s0
+
+  bb.1:
+    successors: %bb.2, %bb.3
+    JMPR %bb.3, %1, -1
+
+  bb.2:
+    successors: %bb.2, %bb.3
+    %4:sprf = COPY $sprf_true
+    %10:adrf = IMPLICIT_DEF
+    %11:adrf = GEN_ADDR_st 0, %0, 0, %10, %4, 0
+    ST_Gs %11, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    %14:adrf = IMPLICIT_DEF
+    %15:adrf = GEN_ADDR_st 1, %0, 0, %14, %4, 0
+    ST_Gs %15, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    %18:adrf = IMPLICIT_DEF
+    %19:adrf = GEN_ADDR_st 2, %0, 0, %18, %4, 0
+    ST_Gs %19, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    %22:adrf = IMPLICIT_DEF
+    %23:adrf = GEN_ADDR_st 3, %0, 0, %22, %4, 0
+    ST_Gs %23, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    %26:adrf = IMPLICIT_DEF
+    %27:adrf = GEN_ADDR_st 4, %0, 0, %26, %4, 0
+    ST_Gs %27, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    %30:adrf = IMPLICIT_DEF
+    %31:adrf = GEN_ADDR_st 5, %0, 0, %30, %4, 0
+    ST_Gs %31, %5, 0, %4, 0 :: (store (s32), addrspace 3)
+    JMPR %bb.2, %2, 0
+
+  bb.3:
+    successors: %bb.1, %bb.5
+    JMPR %bb.1, %3, 0
+
+  bb.5:
+    HALTs
+...

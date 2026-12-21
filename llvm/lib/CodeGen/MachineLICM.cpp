@@ -420,10 +420,17 @@ bool MachineLICMImpl::run(MachineFunction &MF) {
     RegisterClassInfo RCI;
     if (TPCReservedPressureLimit)
       RCI.runOnMachineFunction(MF);
-    for (unsigned i = 0, e = NumRPS; i != e; ++i)
+    for (unsigned i = 0, e = NumRPS; i != e; ++i) {
       RegLimit[i] = TPCReservedPressureLimit
                         ? RCI.getRegPressureSetLimit(i)
                         : TRI->getRegPressureSetLimit(MF, i);
+      // An address held through the loop saves one gen_addr. With one address
+      // register left for the loop's own addresses, its scalar loads could not
+      // overlap (deepseek_v41_engram_batch: 31 more stall cycles in 66), so
+      // three stay free. They cannot be spilled either.
+      if (StringRef(TRI->getRegPressureSetName(i)) == "ADRF")
+        RegLimit[i] -= std::min(RegLimit[i], 3u);
+    }
 #else
     for (unsigned i = 0, e = NumRPS; i != e; ++i)
       RegLimit[i] = TRI->getRegPressureSetLimit(MF, i);
@@ -612,6 +619,23 @@ void MachineLICMImpl::ProcessMI(MachineInstr *MI, BitVector &RUDefs,
       Candidates.push_back(CandidateInfo(MI, Def, FI));
   }
 }
+
+#ifdef LLVM_TPC_COMPILER
+static bool isCopyOfConstantReg(const MachineInstr &MI,
+                                const MachineRegisterInfo &MRI) {
+  return MI.isCopy() && MI.getOperand(1).getReg().isPhysical() &&
+         MRI.isConstantPhysReg(MI.getOperand(1).getReg());
+}
+
+/// Whether MI's result is an address (TPC's GEN_ADDR).
+static bool definesAddress(const MachineInstr &MI,
+                           const MachineRegisterInfo &MRI) {
+  if (MI.getNumExplicitDefs() != 1 || !MI.getOperand(0).getReg().isVirtual())
+    return false;
+  const TargetRegisterClass *RC = MRI.getRegClass(MI.getOperand(0).getReg());
+  return StringRef(MRI.getTargetRegisterInfo()->getRegClassName(RC)) == "ADRF";
+}
+#endif
 
 /// Walk the specified region of the CFG and hoist loop invariants out to the
 /// preheader.
@@ -914,13 +938,38 @@ void MachineLICMImpl::HoistOutOfLoop(MachineDomTreeNode *HeaderN,
 
         while (!InnerLoopWorkList.empty()) {
           MachineLoop *InnerLoop = InnerLoopWorkList.pop_back_val();
+#ifdef LLVM_TPC_COMPILER
+          // The state is that of the block in the loop asked about first: a
+          // block behind a guard in CurLoop may be the header of InnerLoop.
+          SpeculationState = SpeculateUnknown;
+#endif
           MachineBasicBlock *InnerLoopPreheader = InnerLoop->getLoopPreheader();
+#ifdef LLVM_TPC_COMPILER
+          // The guard of a loop often branches to its header, and the loop has
+          // no preheader. Its edge is split only for an address, which starts
+          // the chain of a scalar load or store. A vector set up in the loop
+          // costs little there, beside the latencies of the loop's own work,
+          // but its setup would cost every launch of a short loop
+          // (deepseek_v41_index_keys). What takes no instruction, and the
+          // address may need, goes to the guard's block.
+          if (!InnerLoopPreheader) {
+            if (MI.isImplicitDef() || isCopyOfConstantReg(MI, *MRI))
+              InnerLoopPreheader = InnerLoop->getLoopPredecessor();
+            else if (definesAddress(MI, *MRI) &&
+                     IsLoopInvariantInst(MI, InnerLoop) &&
+                     IsProfitableToHoist(MI, InnerLoop))
+              InnerLoopPreheader = getOrCreatePreheader(InnerLoop);
+          }
+#endif
           if (InnerLoopPreheader) {
             HoistRes = Hoist(&MI, InnerLoopPreheader, InnerLoop);
             if (HoistRes & HoistResult::Hoisted)
               break;
           }
         }
+#ifdef LLVM_TPC_COMPILER
+        SpeculationState = SpeculateUnknown;
+#endif
       }
 
       if (HoistRes & HoistResult::ErasedMI)
@@ -1047,6 +1096,26 @@ static bool isTriviallyRemat(const TargetInstrInfo *TII,
     const MachineInstr *Def = MRI->getVRegDef(MO.getReg());
     if (!Def || !Def->isImplicitDef())
       return false;
+  }
+  return true;
+}
+
+/// MachineLoop::isLoopInvariant(MI, Hoisted), except that the IMPLICIT_DEF of
+/// an income may still be in the loop: it is hoisted when it is visited.
+static bool isInvariantWithout(const MachineLoop &L,
+                               const MachineRegisterInfo *MRI,
+                               const MachineInstr &MI, Register Hoisted) {
+  for (const MachineOperand &MO : MI.operands()) {
+    if (!MO.isReg() || !MO.getReg() || MO.getReg() == Hoisted)
+      continue;
+    if (MO.getReg().isPhysical()) {
+      if (MO.isDef() || !MRI->isConstantPhysReg(MO.getReg()))
+        return false;
+    } else if (MO.readsReg()) {
+      const MachineInstr *Def = MRI->getVRegDef(MO.getReg());
+      if (!Def || (!Def->isImplicitDef() && L.contains(Def)))
+        return false;
+    }
   }
   return true;
 }
@@ -1474,7 +1543,11 @@ bool MachineLICMImpl::IsProfitableToHoist(MachineInstr &MI,
                  // hoisted later Otherwise we want to check the user if it's
                  // hoistable
                  if (CanCauseHighRegPressure(CurLoop, Cost, false) &&
+#ifdef LLVM_TPC_COMPILER
+                     !isInvariantWithout(*CurLoop, MRI, UseMI, DefReg))
+#else
                      !CurLoop->isLoopInvariant(UseMI, DefReg))
+#endif
                    return false;
 
                  return true;
