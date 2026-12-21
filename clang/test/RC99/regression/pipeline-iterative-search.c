@@ -5,7 +5,7 @@
 
 // A row of MXFP4 weights times a vector. The two halves of the weights share
 // the load of their scales, and the vector slot is full at the lower bound of
-// the initiation interval, 55. The swing order of the MachinePipeliner places
+// the initiation interval, 50. The swing order of the MachinePipeliner places
 // each instruction once: the load as late as one half allows, which leaves no
 // cycle for the other half's first multiplication at any interval. The
 // iterative search (MachinePipeliner.cpp, IterativeScheduler) removes what is
@@ -41,7 +41,7 @@ void main(tensor activation, tensor packed, tensor scales, tensor output) {
   v_f32_st_tnsr((int5){0}, output, acc);
 }
 
-// CHECK: remark: Schedule found with Initiation Interval: 55,
+// CHECK: remark: Schedule found with Initiation Interval: 50,
 // CHECK: remark: Pipelined succesfully!
 
 // NONE: remark: Unable to find schedule
