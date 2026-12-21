@@ -7529,18 +7529,24 @@ struct VectorMoves {
                  predicate(), polarity()});
   }
 
-  /// The control that takes byte L % 64 of a dual group to the low byte of
-  /// 32-bit lane L and leaves the lane's other bytes alone: L in every byte,
-  /// for its bit 5 (see shuffle), and bit 7 set in the low one.
-  SDValue controlFrom8To32() const {
+  /// The control that takes element L % N of a dual group, which has N of ElBits
+  /// (8 or 16), to the low part of lane L, Factor (2 or 4) times as wide, and
+  /// leaves the lane's other bytes alone: in every byte bit 5 of the first byte
+  /// taken, for the group (see shuffle), and bit 7 set in the low ones. Bit 6 is
+  /// ignored.
+  SDValue controlForExtension(unsigned ElBits, unsigned Factor) const {
     SDValue Byte = DAG.getCopyFromReg(DAG.getEntryNode(), DL, TPC::V_LANE_ID_8,
                                       MVT::v256i8);
-    SDValue Lane = DAG.getNode(ISD::SRL, DL, MVT::v256i8, Byte,
-                               DAG.getConstant(2, DL, MVT::v256i8));
+    SDValue First = DAG.getNode(ISD::SRL, DL, MVT::v256i8, Byte,
+                                DAG.getConstant(Log2_32(Factor), DL,
+                                                MVT::v256i8));
     return DAG.getBitcast(
         VT, DAG.getNode(ISD::OR, DL, MVT::v64i32,
-                        DAG.getBitcast(MVT::v64i32, Lane),
-                        DAG.getConstant(0x80, DL, MVT::v64i32)));
+                        DAG.getBitcast(MVT::v64i32, First),
+                        DAG.getConstant(ElBits == 16  ? 0x8180
+                                        : Factor == 2 ? 0x800080
+                                                      : 0x80,
+                                        DL, MVT::v64i32)));
   }
 
 private:
@@ -7607,32 +7613,15 @@ static SmallVector<SDValue, 4>
 extendOneVector(SDValue Src, unsigned ElBits, unsigned Factor, unsigned Index,
                 bool ZeroExtend, SelectionDAG &DAG, const SDLoc &DL) {
   const VectorMoves M{DAG, DL};
-  const unsigned U8 = TPCII::OpType::UINT8;
   const SDValue Income = ZeroExtend ? DAG.getConstant(0, DL, M.VT) : M.undef();
   SDValue V = DAG.getBitcast(M.VT, Src);
-  if (ElBits == 16) {
-    // As in orderForExtension, for the lower halves only. The upper half of
-    // the source first moves to dual groups 0 and 1: from {2, 2, 3, 3}, dual
-    // group 3 would unpack from itself into the lower halves, which the card
-    // does differently from the simulator (see moveUnpack).
-    V = M.interleaveGroups(V, TPCII::OpType::UINT16);
-    if (Index)
-      V = M.moveDualGroups(V, {2, 3, 2, 3}, {3, 3, 0, 0}, M.undef());
-    V = M.moveUnpack(V, 0, {0, 0, 1, 1}, Income);
-  } else if (Factor == 2) {
-    // Group 4 * Index + d to the lower group of dual group d.
-    const unsigned I = 2 * Index;
-    V = M.moveDualGroups(V, {I, I, I + 1, I + 1}, {3, 3, 3, 3}, M.undef());
-    V = M.swapGroups(V, 0b1010, V);
-    V = M.unpack(V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_2, Income);
-  } else {
-    // Dual group Index to every dual group; 32-bit lane L then takes byte
-    // L % 64 of its own. Two steps: with UNPACK it takes four, a MOV_GROUP
-    // before it and a MOV_DUAL_GROUP after it to merge the two halves.
-    V = M.moveDualGroups(V, {Index, Index, Index, Index}, {3, 3, 3, 3},
-                         M.undef());
-    V = M.shuffle(V, M.controlFrom8To32(), Income);
-  }
+  // The dual group with the elements for dual group I of the result to dual
+  // group I, where one SHUFFLE spreads them.
+  unsigned SDG[4];
+  for (unsigned I = 0; I != 4; ++I)
+    SDG[I] = (4 * Index + I) / Factor;
+  V = M.moveDualGroups(V, SDG, {3, 3, 3, 3}, M.undef());
+  V = M.shuffle(V, M.controlForExtension(ElBits, Factor), Income);
   SmallVector<SDValue, 4> Parts(Factor, DAG.getUNDEF(Src.getValueType()));
   Parts[Index] = DAG.getBitcast(Src.getValueType(), V);
   return Parts;

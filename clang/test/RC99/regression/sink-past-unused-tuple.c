@@ -8,7 +8,7 @@
 // for that, each waiting out its own latencies.
 
 // CHECK:     IR Dump Before Machine code sinking
-// CHECK:     UNPACKp
+// CHECK:     SHUFFLEvvp
 // CHECK-NOT: REG_SEQUENCE
 // CHECK:     End machine code for function main
 

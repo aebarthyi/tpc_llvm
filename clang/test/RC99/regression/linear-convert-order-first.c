@@ -48,27 +48,28 @@ void main(tensor in, tensor key, tensor out) {
 // B16TO32-NOT:     {{convert|mov_dg|mov_g}}
 // B16TO32:         halt
 
-// The upper half moves to dual groups 0 and 1 first: dual group 3 unpacking
-// from itself into the lower halves gives other elements on the card than in
-// the simulator.
-// ONE16-COUNT-2: unpack.u16
-// ONE16:         mov_dg all sdg0=2 sdg1=3 sdg2=2 sdg3=3 weg0=3 weg1=3 weg2=0 weg3=0
-// ONE16:         mov_dg unpack unpack_type=0 sdg0=0 sdg1=0 sdg2=1 sdg3=1 {{.*}}, 0x33333333
+// Of one vector, the dual group with the elements for dual group d of the
+// result moves to dual group d, where one SHUFFLE spreads them. With UNPACK
+// that took one to three steps more, one after the other
+// (selected_kv_vector_scales: 1.13 times the cycles). Each byte of the control
+// holds the number of the first byte its lane takes, for the group, and bit 7
+// is set in the lane's low bytes.
+// ONE16-DAG:     shr.i8 [[LANE:%V[0-9]+]], %V_LANE_ID_8, 0x1
+// ONE16-DAG:     or.i32 [[CTL:%V[0-9]+]], [[LANE]], 0x8180
+// ONE16-DAG:     mov_dg all sdg0=2 sdg1=2 sdg2=3 sdg3=3 weg0=3 weg1=3 weg2=3 weg3=3 [[DG:%V[0-9]+]]
+// ONE16:         shuffle.u8 {{%V[0-9]+}}, [[DG]], [[CTL]]
 // ONE16-NOT:     {{unpack|mov_dg|mov_g|all_lanes}}
 // ONE16:         convert.bf16 target_type=fp32
 // ONE16:         halt
 
-// ONE8:          mov_dg all sdg0=0 sdg1=0 sdg2=1 sdg3=1
-// ONE8:          mov_g g_en=0b11 dg_en=0b1010
-// ONE8:          unpack.u8 source_group=0 element_stride=2 group_half=0 unpack_lane=0
+// ONE8-DAG:      shr.i8 [[LANE:%V[0-9]+]], %V_LANE_ID_8, 0x1
+// ONE8-DAG:      or.i32 [[CTL:%V[0-9]+]], [[LANE]], 0x800080
+// ONE8-DAG:      mov_dg all sdg0=0 sdg1=0 sdg2=1 sdg3=1 weg0=3 weg1=3 weg2=3 weg3=3 [[DG:%V[0-9]+]]
+// ONE8:          shuffle.u8 {{%V[0-9]+}}, [[DG]], [[CTL]]
 // ONE8-NOT:      {{unpack|mov_dg|mov_g|all_lanes}}
 // ONE8:          convert.i8 target_type=int16
 // ONE8:          halt
 
-// From 8 to 32 bits a SHUFFLE takes each lane's byte from a copy of the dual
-// group that holds them all: UNPACK took two moves more, one after the other
-// (selected_kv_vector_scales: 1.13 times the cycles). Each byte of the control
-// holds the number of its 32-bit lane, bit 7 set in the lane's low byte.
 // ONE32-DAG:     shr.{{[iu]}}8 [[LANE:%V[0-9]+]], %{{V[0-9]+|V_LANE_ID_8}}, 0x2
 // ONE32-DAG:     or.i32 [[CTL:%V[0-9]+]], [[LANE]], 0x80
 // ONE32-DAG:     mov_dg all sdg0=2 sdg1=2 sdg2=2 sdg3=2 weg0=3 weg1=3 weg2=3 weg3=3 [[DG:%V[0-9]+]]

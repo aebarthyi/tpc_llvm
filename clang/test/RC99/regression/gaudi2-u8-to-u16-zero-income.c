@@ -4,7 +4,7 @@
 // with no convert after it. It writes every second byte and keeps the others:
 // its destination must be zero, as Habana's compiler makes it. With an
 // undefined income the high bytes were whatever the register held (here the
-// shuffle's control).
+// first shuffle's control).
 
 void main(tensor in, tensor ctl, tensor out) {
   int5 c = 0;
@@ -16,6 +16,6 @@ void main(tensor in, tensor ctl, tensor out) {
 }
 
 // CHECK:     mov.i8 [[Z:%V[0-9]+]], 0x0
-// CHECK:     unpack.u8 source_group=0 element_stride=2 group_half=0 {{.*}} [[Z]], %V
-// CHECK-NOT: unpack.u8
+// CHECK:     shuffle.u8 [[Z]], %V
+// CHECK-NOT: shuffle.u8
 // CHECK:     st_tnsr {{.*}} [[Z]]
