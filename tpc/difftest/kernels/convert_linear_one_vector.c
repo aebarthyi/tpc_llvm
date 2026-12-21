@@ -11,10 +11,11 @@
 // DIFFTEST: out i32 64 4
 // DIFFTEST: out f32 64 4
 // DIFFTEST: out f32 64 4
+// DIFFTEST: out f32 64 4
 // DIFFTEST: index-space 1
 
 void main(tensor in, tensor key, tensor ou16, tensor oi16, tensor ou32,
-          tensor oi32, tensor of32, tensor obf) {
+          tensor oi32, tensor of32, tensor obf, tensor ou0) {
   for (int r = 0; r < 4; r++) {
     int5 c = {0, r, 0, 0, 0};
     uchar256 x = v_u8_ld_tnsr_b(c, in) ^ v_u8_ld_tnsr_b(c, key);
@@ -30,5 +31,9 @@ void main(tensor in, tensor key, tensor ou16, tensor oi16, tensor ou32,
     v_f32_st_tnsr(
         c, obf,
         convert_bfloat128_to_float128(*(bfloat128 *)&x, SW_LINEAR).v2);
+    v_f32_st_tnsr(c, ou0,
+                  convert_minifloat256_to_float256(*(minifloat256 *)&x,
+                                                   SW_LINEAR)
+                      .v1);
   }
 }

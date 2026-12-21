@@ -7458,8 +7458,8 @@ bool TPCTargetLowering::PreludeForVP(EVT DestVT, SDValue &Source,
 }
 
 namespace {
-/// Moves of whole groups and elements within a vector register, none of which
-/// needs a control vector as SHUFFLE does.
+/// Moves of whole groups and elements within a vector register. Only shuffle
+/// needs a control vector.
 struct VectorMoves {
   SelectionDAG &DAG;
   const SDLoc &DL;
@@ -7517,6 +7517,30 @@ struct VectorMoves {
                   TPCII::SW_GROUP_1 | TPCII::SW_STRIDE_2 |
                       TPCII::SW_GROUP_HALF_1 | TPCII::SW_UNPACK_LANE_1,
                   R);
+  }
+
+  /// Byte B of each group of the result, if bit 7 of its control byte C is
+  /// set, is byte E = C[4:0] of a group of V's same dual group; bit 5 of the
+  /// control byte at position E, not B, names that group. The other bytes are
+  /// Income's.
+  SDValue shuffle(SDValue V, SDValue Control, SDValue Income) const {
+    return node(TPC::SHUFFLEvvp,
+                {V, Control, imm(TPCII::OpType::UINT8, MVT::i8), imm(0), Income,
+                 predicate(), polarity()});
+  }
+
+  /// The control that takes byte L % 64 of a dual group to the low byte of
+  /// 32-bit lane L and leaves the lane's other bytes alone: L in every byte,
+  /// for its bit 5 (see shuffle), and bit 7 set in the low one.
+  SDValue controlFrom8To32() const {
+    SDValue Byte = DAG.getCopyFromReg(DAG.getEntryNode(), DL, TPC::V_LANE_ID_8,
+                                      MVT::v256i8);
+    SDValue Lane = DAG.getNode(ISD::SRL, DL, MVT::v256i8, Byte,
+                               DAG.getConstant(2, DL, MVT::v256i8));
+    return DAG.getBitcast(
+        VT, DAG.getNode(ISD::OR, DL, MVT::v64i32,
+                        DAG.getBitcast(MVT::v64i32, Lane),
+                        DAG.getConstant(0x80, DL, MVT::v64i32)));
   }
 
 private:
@@ -7602,17 +7626,12 @@ extendOneVector(SDValue Src, unsigned ElBits, unsigned Factor, unsigned Index,
     V = M.swapGroups(V, 0b1010, V);
     V = M.unpack(V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_2, Income);
   } else {
-    // Half d of dual group Index to dual group d.
+    // Dual group Index to every dual group; 32-bit lane L then takes byte
+    // L % 64 of its own. Two steps: with UNPACK it takes four, a MOV_GROUP
+    // before it and a MOV_DUAL_GROUP after it to merge the two halves.
     V = M.moveDualGroups(V, {Index, Index, Index, Index}, {3, 3, 3, 3},
                          M.undef());
-    V = M.swapGroups(V, 0b1100, V);
-    SDValue Low = M.unpack(
-        V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_4 | TPCII::SW_GROUP_HALF_0,
-        Income);
-    SDValue High = M.unpack(
-        V, U8, TPCII::SW_GROUP_0 | TPCII::SW_STRIDE_4 | TPCII::SW_GROUP_HALF_1,
-        Income);
-    V = M.moveDualGroups(High, {0, 1, 2, 3}, {0, 3, 0, 3}, Low);
+    V = M.shuffle(V, M.controlFrom8To32(), Income);
   }
   SmallVector<SDValue, 4> Parts(Factor, DAG.getUNDEF(Src.getValueType()));
   Parts[Index] = DAG.getBitcast(Src.getValueType(), V);

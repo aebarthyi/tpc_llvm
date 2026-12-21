@@ -1,10 +1,10 @@
 ; RUN: llc -march=tpc -mcpu=gaudi2 -O2 %s -o - | FileCheck %s
 
-; An 8-bit to 32-bit conversion of which one vector is used unpacks its bytes
+; An 8-bit to 32-bit conversion of which one vector is used shuffles its bytes
 ; into byte 0 of the 32-bit lanes. A convert reads only that byte, so the other
-; bytes of the unpack's income can be anything: no register is zeroed for it.
-; From unsigned to unsigned, the unpacked lanes are the result, and the income
-; stays zero. With all the vectors used, one convert of all lanes writes them,
+; bytes of the shuffle's income can be anything: no register is zeroed for it.
+; From unsigned to unsigned, the shuffled lanes are the result, and the income
+; is zero. With all the vectors used, one convert of all lanes writes them,
 ; which needs no zero either.
 
 ; CHECK-LABEL: fp8_to_f32:
@@ -20,16 +20,16 @@
 ; CHECK: halt
 
 ; CHECK-LABEL: fp8_to_f32_one:
-; CHECK-NOT: mov.i8
-; CHECK-COUNT-2: unpack.u8
-; CHECK-NOT: mov.i8
+; CHECK-NOT: {{mov.i8|unpack}}
+; CHECK: shuffle.u8
+; CHECK-NOT: {{mov.i8|unpack}}
 ; CHECK: convert.f8_143 target_type=fp32
 ; CHECK: halt
 
 ; CHECK-LABEL: u8_to_u32_one:
-; CHECK-COUNT-2: mov.i8 %V{{[0-9]+}}, 0x0
-; CHECK-COUNT-2: unpack.u8
-; CHECK-NOT: convert
+; CHECK: mov.i8 [[ZERO:%V[0-9]+]], 0x0
+; CHECK: shuffle.u8 [[ZERO]],
+; CHECK-NOT: {{unpack|convert}}
 ; CHECK: halt
 
 define void @fp8_to_f32() #0 {
