@@ -1858,6 +1858,69 @@ static bool isSafeCheapLoadStore(const Instruction *I,
          getLoadStoreAlignment(I) < Value::MaximumAlignment;
 }
 
+#ifdef LLVM_TPC_COMPILER
+/// Whether I is the step of a loop's counter, y + 1 of y = phi [y0], [y + 1],
+/// where the latch may get it through another PHI.
+static bool isInductionStep(const Instruction &I) {
+  if (I.getOpcode() != Instruction::Add || !isa<ConstantInt>(I.getOperand(1)))
+    return false;
+  const auto *Counter = dyn_cast<PHINode>(I.getOperand(0));
+  return Counter && any_of(Counter->incoming_values(), [&](const Value *V) {
+           const auto *Merge = dyn_cast<PHINode>(V);
+           return Merge && is_contained(Merge->incoming_values(), &I);
+         });
+}
+
+/// Hoist the instructions of a side block to the block that branches to it, if
+/// the other successor computes them all, in whatever place (the code below
+/// compares the two in lockstep) and one is the step of a loop's counter. GVN
+/// makes such blocks: with y + 1 used in the loop over x and to advance y, its
+/// PRE puts the add on the edge around the loop over x too. The step is then a
+/// PHI of two adds, for which the loop over y is no hardware loop but a compare
+/// and a jump, and each y jumps over the side block as well, about 9 cycles a
+/// jump on a Gaudi2 card (laplace3d).
+static bool hoistSideBlock(BasicBlock *Side, BasicBlock *Main) {
+  BasicBlock *BB = Side->getUniquePredecessor();
+  if (!BB || Main->getUniquePredecessor() != BB || Side->size() < 2 ||
+      Side->size() > 5 || !isa<UncondBrInst>(Side->getTerminator()) ||
+      isa<PHINode>(Main->front()))
+    return false;
+  SmallDenseMap<Instruction *, Instruction *, 4> Same;
+  for (Instruction &I : drop_end(*Side)) {
+    if (isa<PHINode>(I) || I.mayReadOrWriteMemory() || I.mayHaveSideEffects())
+      return false;
+    auto Matches = [&](Instruction &J) {
+      return I.isSameOperationAs(&J) &&
+             all_of(zip(I.operands(), J.operands()), [&](const auto &Ops) {
+               Value *A = std::get<0>(Ops), *B = std::get<1>(Ops);
+               auto It = Same.find(dyn_cast<Instruction>(A));
+               return It == Same.end() ? A == B : It->second == B;
+             });
+    };
+    auto First = Main->begin();
+    auto Last = std::next(First, std::min<size_t>(Main->size() - 1,
+                                                  HoistCommonSkipLimit));
+    auto J = std::find_if(First, Last, Matches);
+    if (J == Last)
+      return false;
+    Same[&I] = &*J;
+  }
+  if (none_of(drop_end(*Side), isInductionStep))
+    return false;
+  for (Instruction &I : make_early_inc_range(drop_end(*Side))) {
+    Instruction *J = Same[&I];
+    if (J->getParent() == Main)
+      J->moveBefore(BB->getTerminator()->getIterator());
+    J->andIRFlags(&I);
+    combineMetadataForCSE(J, &I, true);
+    J->applyMergedLocation(J->getDebugLoc(), I.getDebugLoc());
+    I.replaceAllUsesWith(J);
+    I.eraseFromParent();
+  }
+  return true;
+}
+#endif
+
 /// Hoist any common code in the successor blocks up into the block. This
 /// function guarantees that BB dominates all successors. If AllInstsEqOnly is
 /// given, only perform hoisting in case all successors blocks contain matching
@@ -1895,6 +1958,12 @@ bool SimplifyCFGOpt::hoistCommonCodeFromSuccessors(Instruction *TI,
       continue;
     return false;
   }
+#ifdef LLVM_TPC_COMPILER
+  if (!AllInstsEqOnly && UniqueSuccessors.size() == 2 &&
+      (hoistSideBlock(UniqueSuccessors[0], UniqueSuccessors[1]) ||
+       hoistSideBlock(UniqueSuccessors[1], UniqueSuccessors[0])))
+    return true;
+#endif
   // The second of pair is a SkipFlags bitmask.
   using SuccIterPair = std::pair<BasicBlock::iterator, unsigned>;
   SmallVector<SuccIterPair, 8> SuccIterPairs;
