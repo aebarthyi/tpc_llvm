@@ -1024,6 +1024,25 @@ static cl::opt<unsigned> IterativeGain(
     cl::desc("The least percentage of the cycles of the loop as it is that a "
              "schedule of the iterative search must save"));
 
+// A kernel slows down sharply on the card once its code passes the 64 KB
+// instruction cache (gdn_state_commit_f32: 62432 bytes 105 us, 70752 bytes
+// 256 us, 84800 bytes 777 us). The pipeliner cannot know the bytes yet: an
+// instruction became 22 to 45 bytes in the corpus (median 30), one of a
+// pipelined loop's copies 7 to 25 (median 16), so the budget leaves room.
+static cl::opt<unsigned> CodeBudget(
+    "tpc-msched-code-budget", cl::Hidden, cl::init(3000),
+    cl::desc("Pipeline a loop only while the function stays within this many "
+             "machine instructions, its prologue, epilogue and kernel copies "
+             "included, so that the kernel fits the instruction cache (0: no "
+             "limit)"));
+
+/// The machine instructions of MBB that become code.
+static unsigned countCode(const MachineBasicBlock &MBB) {
+  return count_if(MBB, [](const MachineInstr &MI) {
+    return !MI.isPHI() && !MI.isMetaInstruction();
+  });
+}
+
 int TPCPipelinerLoopInfo::getMaxMII(int Default) const { return MaxMII; }
 
 // First the loop is scheduled as it is. When that schedule misses the lower
@@ -1250,6 +1269,18 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   if (Use && SMS.isIterative() &&
       (Pipelined * 100 > Rolled * (100 - IterativeGain) ||
        countLiveVectors(SSD, SMS) > IterativeLiveVectors))
+    Use = false;
+  // The prologue and epilogue together hold Stages - 1 iterations, and the
+  // kernel Copies of them: the loop's code grows Stages - 2 + Copies times.
+  // The function so far includes the loops pipelined before this one.
+  unsigned Size = 0;
+  for (const MachineBasicBlock &MBB : *Comp->getMF())
+    Size += countCode(MBB);
+  const unsigned Growth =
+      countCode(*Comp->getParent()) * (Stages - 2 + Copies);
+  LLVM_DEBUG(dbgs() << "Code: " << Size << " instructions, " << Growth
+                    << " more pipelined\n");
+  if (Use && CodeBudget && Size + Growth > CodeBudget)
     Use = false;
   if (Use) {
     Reslotted.clear();
