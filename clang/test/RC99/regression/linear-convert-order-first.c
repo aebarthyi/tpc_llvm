@@ -47,8 +47,12 @@ void main(tensor in, tensor key, tensor out) {
 // B16TO32-NOT:     {{convert|mov_dg|mov_g}}
 // B16TO32:         halt
 
+// The upper half moves to dual groups 0 and 1 first: dual group 3 unpacking
+// from itself into the lower halves gives other elements on the card than in
+// the simulator.
 // ONE16-COUNT-2: unpack.u16
-// ONE16:         mov_dg unpack unpack_type=0 sdg0=2 sdg1=2 sdg2=3 sdg3=3 {{.*}}, 0x33333333
+// ONE16:         mov_dg all sdg0=2 sdg1=3 sdg2=2 sdg3=3 weg0=3 weg1=3 weg2=0 weg3=0
+// ONE16:         mov_dg unpack unpack_type=0 sdg0=0 sdg1=0 sdg2=1 sdg3=1 {{.*}}, 0x33333333
 // ONE16-NOT:     {{unpack|mov_dg|mov_g|all_lanes}}
 // ONE16:         convert.bf16 target_type=fp32
 // ONE16:         halt

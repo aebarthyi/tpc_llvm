@@ -188,9 +188,14 @@ private:
   }
 
   /// 16-bit element 2 k + (I & 1) of dual group SDG[I] of V to half Half of
-  /// 32-bit lane k of dual group I.
+  /// 32-bit lane k of dual group I. On the card a dual group that unpacks from
+  /// itself (SDG[I] == I) takes element 2 k + Half instead, which the
+  /// simulator does not model, so SDG[I] == I needs Half == I & 1.
   Value *moveUnpack(Value *V, unsigned Half, ArrayRef<unsigned> SDG,
                     Value *Income) {
+    for (unsigned I = 0; I != 4; ++I)
+      assert((SDG[I] != I || Half == (I & 1)) &&
+             "the card and the simulator disagree on this unpack");
     unsigned Switches =
         TPCII::SW_MDG_TYPE_UNPACK |
         (Half ? TPCII::SW_UNPACK_UPDATE_LANE1 : TPCII::SW_UNPACK_UPDATE_LANE0);

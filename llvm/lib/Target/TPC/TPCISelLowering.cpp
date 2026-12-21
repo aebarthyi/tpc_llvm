@@ -7476,9 +7476,14 @@ struct VectorMoves {
   }
 
   /// 16-bit element 2 k + (I & 1) of dual group SDG[I] of V to half Half of
-  /// 32-bit lane k of dual group I.
+  /// 32-bit lane k of dual group I. On the card a dual group that unpacks from
+  /// itself (SDG[I] == I) takes element 2 k + Half instead, which the
+  /// simulator does not model, so SDG[I] == I needs Half == I & 1.
   SDValue moveUnpack(SDValue V, unsigned Half, ArrayRef<unsigned> SDG,
                      SDValue Income) const {
+    for (unsigned I = 0; I != 4; ++I)
+      assert((SDG[I] != I || Half == (I & 1)) &&
+             "the card and the simulator disagree on this unpack");
     return moveDualGroups(
         TPC::MOV_DUAL_GROUP_UNPACKp,
         TPCII::SW_MDG_TYPE_UNPACK | (Half ? TPCII::SW_UNPACK_UPDATE_LANE1
@@ -7582,10 +7587,14 @@ extendOneVector(SDValue Src, unsigned ElBits, unsigned Factor, unsigned Index,
   const SDValue Income = ZeroExtend ? DAG.getConstant(0, DL, M.VT) : M.undef();
   SDValue V = DAG.getBitcast(M.VT, Src);
   if (ElBits == 16) {
-    // As in orderForExtension, for the lower halves only.
-    const unsigned I = 2 * Index;
+    // As in orderForExtension, for the lower halves only. The upper half of
+    // the source first moves to dual groups 0 and 1: from {2, 2, 3, 3}, dual
+    // group 3 would unpack from itself into the lower halves, which the card
+    // does differently from the simulator (see moveUnpack).
     V = M.interleaveGroups(V, TPCII::OpType::UINT16);
-    V = M.moveUnpack(V, 0, {I, I, I + 1, I + 1}, Income);
+    if (Index)
+      V = M.moveDualGroups(V, {2, 3, 2, 3}, {3, 3, 0, 0}, M.undef());
+    V = M.moveUnpack(V, 0, {0, 0, 1, 1}, Income);
   } else if (Factor == 2) {
     // Group 4 * Index + d to the lower group of dual group d.
     const unsigned I = 2 * Index;
