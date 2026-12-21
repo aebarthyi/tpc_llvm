@@ -320,6 +320,12 @@ FunctionPass *llvm::createTPCModuloScheduleFinish() {
   return new TPCModuloScheduleFinish();
 }
 
+static cl::opt<unsigned> UnrolledTrips(
+    "tpc-msched-unrolled-trips", cl::Hidden, cl::init(4),
+    cl::desc("The iterations at which a loop unrolled as a pragma asks, whose "
+             "trip count is unknown, must win when pipelined, its prologue "
+             "and epilogue included (0: no limit)"));
+
 static cl::opt<bool> MergeEntryChecks(
     "tpc-msched-merge-checks", cl::Hidden, cl::init(true),
     cl::desc("Leave the check for no iterations to the hardware loop that runs "
@@ -943,18 +949,28 @@ public:
   ~TPCPipelinerLoopInfo() override { restoreSlots(); }
 
   /// Whether the runtime unroller made the loop, and a loop for the rest.
-  bool isUnrolled() const {
-    const BasicBlock *BB = Comp->getParent()->getBasicBlock();
-    const Instruction *T = BB ? BB->getTerminator() : nullptr;
-    const MDNode *LoopID = T ? T->getMetadata(LLVMContext::MD_loop) : nullptr;
-    return LoopID && findOptionMDForLoopID(const_cast<MDNode *>(LoopID),
-                                           "llvm.loop.tpc.unrolled");
-  }
+  bool isUnrolled() const { return getUnrolledMark() != 0; }
+  /// Whether it did so with the count of a pragma.
+  bool isUnrolledAsAsked() const { return getUnrolledMark() == 2; }
 
   void restoreSlots() {
     for (auto [MI, Opc] : Reslotted)
       MI->setDesc(TII.get(Opc));
     Reslotted.clear();
+  }
+
+  /// The value of llvm.loop.tpc.unrolled (LoopUnrollRuntime.cpp), 0 without.
+  uint64_t getUnrolledMark() const {
+    const BasicBlock *BB = Comp->getParent()->getBasicBlock();
+    const Instruction *T = BB ? BB->getTerminator() : nullptr;
+    const MDNode *LoopID = T ? T->getMetadata(LLVMContext::MD_loop) : nullptr;
+    const MDNode *Mark =
+        LoopID ? findOptionMDForLoopID(const_cast<MDNode *>(LoopID),
+                                       "llvm.loop.tpc.unrolled")
+               : nullptr;
+    return Mark ? mdconst::extract<ConstantInt>(Mark->getOperand(1))
+                      ->getZExtValue()
+                : 0;
   }
 
   bool shouldUseSchedule(SwingSchedulerDAG &SSD, SMSchedule &SMS) override;
@@ -1243,6 +1259,14 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
   if (II > LargeII && double(LargeTrips + Stages - 1) * Pipelined >=
                           double(LargeTrips) * Rolled)
     Use = false;
+  // A loop someone asked to unroll runs a few times after that, and its
+  // copies fill each other's latency already (prefill_index_reduce: 8 heads
+  // in 2 iterations, interval 28, 3 stages, against 41 as is: 70432 cycles
+  // against 66848, and on the card about 9 more for each jump taken).
+  if (UnrolledTrips && isUnrolledAsAsked() &&
+      double(UnrolledTrips + Stages - 1) * Pipelined >=
+          double(UnrolledTrips) * Rolled)
+    Use = false;
   // Nor may its values live across more intervals than it has stages: the
   // copies then hold more registers than the loop has, and the spills and
   // moves undo the schedule (raytrace_spheres_f32: interval 109, 4 stages,
@@ -1302,6 +1326,7 @@ bool TPCPipelinerLoopInfo::shouldUseSchedule(SwingSchedulerDAG &SSD,
                                   " iterations"
                             : std::string())
                     << (SelectedCount ? "; over selected items" : "")
+                    << (isUnrolledAsAsked() ? "; unrolled as asked" : "")
                     << (Use ? "; pipelined" : "; not pipelined")
                     << "\n");
   return Use;

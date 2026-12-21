@@ -733,7 +733,10 @@ static void shareCounter(Loop *L, const SharedCounter &C, BasicBlock *PreHeader,
   // Its trip count no longer shows that it is too short to pipeline.
   addStringMetadataToLoop(LI->getLoopFor(EpilogLatchBr->getParent()),
                           "llvm.loop.pipeline.disable", 1);
-  addStringMetadataToLoop(L, "llvm.loop.tpc.unrolled", 1);
+  // 2: with the count of a pragma.
+  addStringMetadataToLoop(
+      L, "llvm.loop.tpc.unrolled",
+      findOptionMDForLoop(L, "llvm.loop.unroll.count") ? 2 : 1);
   for (Instruction &I : make_early_inc_range(*EpilogPreHeader))
     if (auto *Assume = dyn_cast<AssumeInst>(&I)) {
       Dead.push_back(Assume->getArgOperand(0));
