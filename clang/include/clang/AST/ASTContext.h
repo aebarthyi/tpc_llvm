@@ -1462,6 +1462,8 @@ public:
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align)                       \
   CanQualType SingletonId;
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) CanQualType SingletonId;
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) CanQualType SingletonId;
 #include "clang/Basic/HLSLIntangibleTypes.def"
 

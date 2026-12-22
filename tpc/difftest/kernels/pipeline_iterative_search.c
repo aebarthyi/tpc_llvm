@@ -19,7 +19,7 @@ static inline float64 load(int5 c, tensor activation) {
   return convert_uint64_to_float64(bytes, 0);
 }
 
-static inline float64 dot256(tensor activation, int5 ac, uchar256 codes,
+static inline float64 dot256(tensor activation, int5 ac, e2m1fn256 codes,
                              float256 s, float64 acc) {
   const float256 w = convert_e2m1fn_to_f32(codes);
   acc = v_f32_mac_b(w.v1 * s.v1, load(ac, activation), acc);
@@ -41,9 +41,9 @@ static inline float64 row(tensor activation, tensor packed, tensor scales,
     const int5 ac2 = {k + 256, r};
     const uchar256 codes = v_u8_ld_tnsr_b(pc, packed, SW_UNPACK | SW_UNPCK_4_TO_8);
     // Scales of 2^-7 to 2^8.
-    const uchar256 s = (v_u8_ld_tnsr_b(sc, scales) & 15) + 120;
-    acc = dot256(activation, ac, codes, mx_expand_scales32_f32(s, 0), acc);
-    acc = dot256(activation, ac2, codes >> 4, mx_expand_scales32_f32(s, 8), acc);
+    const e8m0fnu256 s = as_e8m0fnu256((v_u8_ld_tnsr_b(sc, scales) & 15) + 120);
+    acc = dot256(activation, ac, as_e2m1fn256(codes), mx_expand_scales32_f32(s, 0), acc);
+    acc = dot256(activation, ac2, as_e2m1fn256(codes >> 4), mx_expand_scales32_f32(s, 8), acc);
   }
   return acc;
 }

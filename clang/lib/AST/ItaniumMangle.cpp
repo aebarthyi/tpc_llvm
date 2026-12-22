@@ -3527,6 +3527,11 @@ void CXXNameMangler::mangleType(const BuiltinType *T) {
     mangleVendorType(Name);                                                    \
     break;
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format)                                \
+  case BuiltinType::Id:                                                        \
+    mangleVendorType(Name);                                                    \
+    break;
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId)                            \
   case BuiltinType::Id:                                                        \
     mangleVendorType(#Name);                                                   \

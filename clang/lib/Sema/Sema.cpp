@@ -582,6 +582,12 @@ void Sema::Initialize() {
 #include "clang/Basic/AMDGPUTypes.def"
   }
 
+  if (Context.getTargetInfo().getTriple().getArch() == llvm::Triple::tpc) {
+#define TPC_TYPE(Name, Id, SingletonId, Format)                                \
+  addImplicitTypedef(Name, Context.SingletonId);
+#include "clang/Basic/TPCTypes.def"
+  }
+
   if (Context.getTargetInfo().hasBuiltinMSVaList()) {
     DeclarationName MSVaList = &Context.Idents.get("__builtin_ms_va_list");
     if (IdResolver.begin(MSVaList) == IdResolver.end())

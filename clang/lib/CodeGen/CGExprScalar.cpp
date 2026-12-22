@@ -432,6 +432,10 @@ public:
               SanOpts.has(SanitizerKind::ImplicitIntegerSignChange)),
           PatternExcluded(false) {}
   };
+  /// Emit a conversion to or from a format of TPCTypes.def.
+  Value *EmitTPCStorageConversion(Value *Src, QualType SrcType,
+                                  QualType DstType);
+
   Value *EmitScalarCast(Value *Src, QualType SrcType, QualType DstType,
                         llvm::Type *SrcTy, llvm::Type *DstTy,
                         ScalarConversionOpts Opts);
@@ -1621,6 +1625,39 @@ Value *ScalarExprEmitter::EmitScalarCast(Value *Src, QualType SrcType,
   return Builder.CreateFPExt(Src, DstTy, "conv");
 }
 
+/// Emit a conversion between float or bf16 and a format of TPCTypes.def, whose
+/// value is a byte.
+Value *ScalarExprEmitter::EmitTPCStorageConversion(Value *Src, QualType SrcType,
+                                                   QualType DstType) {
+  const bool From = SrcType->isTPCStorageType();
+  StringRef Format;
+  switch ((From ? SrcType : DstType)->castAs<BuiltinType>()->getKind()) {
+#define TPC_TYPE(Name, Id, SingletonId, FormatName)                            \
+  case BuiltinType::Id:                                                        \
+    Format = FormatName;                                                       \
+    break;
+#include "clang/Basic/TPCTypes.def"
+  default:
+    llvm_unreachable("not a TPC storage format");
+  }
+  llvm::LLVMContext &Ctx = CGF.getLLVMContext();
+  auto String = [&](StringRef S) -> Value * {
+    return llvm::MetadataAsValue::get(Ctx, llvm::MDString::get(Ctx, S));
+  };
+  llvm::Type *CodeTy = Builder.getIntNTy(
+      llvm::APFloat::getArbitraryFPFormatSizeInBits(Format));
+  if (From) {
+    llvm::Type *DstTy = ConvertType(DstType);
+    return Builder.CreateIntrinsic(
+        llvm::Intrinsic::convert_from_arbitrary_fp, {DstTy, CodeTy},
+        {Builder.CreateTrunc(Src, CodeTy), String(Format)});
+  }
+  Value *Code = Builder.CreateIntrinsic(
+      llvm::Intrinsic::convert_to_arbitrary_fp, {CodeTy, Src->getType()},
+      {Src, String(Format), String("round.tonearest"), Builder.getTrue()});
+  return Builder.CreateZExt(Code, Builder.getInt8Ty());
+}
+
 /// Emit a conversion from the specified type to the specified destination type,
 /// both of which are LLVM scalar types.
 Value *ScalarExprEmitter::EmitScalarConversion(Value *Src, QualType SrcType,
@@ -1665,6 +1702,9 @@ Value *ScalarExprEmitter::EmitScalarConversion(Value *Src, QualType SrcType,
   if (SrcType == DstType) return Src;
 
   if (DstType->isVoidType()) return nullptr;
+
+  if (SrcType->isTPCStorageType() || DstType->isTPCStorageType())
+    return EmitTPCStorageConversion(Src, SrcType, DstType);
 
   llvm::Value *OrigSrc = Src;
   QualType OrigSrcType = SrcType;

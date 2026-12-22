@@ -1501,6 +1501,12 @@ void ASTContext::InitBuiltinTypes(const TargetInfo &Target,
 #include "clang/Basic/AMDGPUTypes.def"
   }
 
+  if (Target.getTriple().getArch() == llvm::Triple::tpc) {
+#define TPC_TYPE(Name, Id, SingletonId, Format)                                \
+  InitBuiltinType(SingletonId, BuiltinType::Id);
+#include "clang/Basic/TPCTypes.def"
+  }
+
   // Builtin type for __objc_yes and __objc_no
   ObjCBuiltinBoolTy = (Target.useSignedCharForObjCBool() ?
                        SignedCharTy : BoolTy);
@@ -2478,6 +2484,11 @@ TypeInfo ASTContext::getTypeInfoImpl(const Type *T) const {
     Align = ALIGN;                                                             \
     break;
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
+      Width = Target->getCharWidth();
+      Align = Target->getCharAlign();
+      break;
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
       Width = Target->getPointerWidth(LangAS::Default);
@@ -3626,6 +3637,8 @@ static void encodeTypeForFunctionPointerAuth(const ASTContext &Ctx,
       llvm_unreachable("should never get here");
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) case BuiltinType::Id:
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
     case BuiltinType::WasmExternRef:
 #define RVV_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/RISCVVTypes.def"
@@ -9340,6 +9353,8 @@ static char getObjCEncodingForPrimitiveType(const ASTContext *C,
 #include "clang/Basic/WebAssemblyReferenceTypes.def"
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) case BuiltinType::Id:
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
       {
         DiagnosticsEngine &Diags = C->getDiagnostics();
         Diags.Report(diag::err_unsupported_objc_primitive_encoding)

@@ -57,7 +57,7 @@ void main(tensor x, tensor q, tensor scales) {
       sl = mx_collect32x4_i16(sl, code, n);
       sh = mx_collect32x4_i16(sh, code, n - 8);
       p[0] = i / 2;
-      v_u8_st_tnsr(p, q, convert_bf16_to_e2m1fn(lo) | (convert_bf16_to_e2m1fn(hi) << 4),
+      v_u8_st_tnsr(p, q, as_uchar256(convert_bf16_to_e2m1fn(lo)) | (as_uchar256(convert_bf16_to_e2m1fn(hi)) << 4),
                    SW_PACK | SW_PCK_8_TO_4);
     }
     const ushort256 both = {as_ushort128(mx_order32x4_i16(sl)), as_ushort128(mx_order32x4_i16(sh))};

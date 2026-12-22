@@ -24,7 +24,7 @@ void main(tensor codes, tensor out) {
     for (int y = start[1] * ROWS; y < end[1] * ROWS; y++) {
       c[1] = y;
       c[0] = x;
-      const float256 v = convert_e4m3fn_to_f32(v_u8_ld_tnsr_b(c, codes));
+      const float256 v = convert_e4m3fn_to_f32(as_e4m3fn256(v_u8_ld_tnsr_b(c, codes)));
       v_f32_st_tnsr(c, out, v.v1);
       c[0] = x + 64;
       v_f32_st_tnsr(c, out, v.v2);

@@ -24,7 +24,7 @@ void main(tensor codes, tensor out) {
     for (int y = start[1] * ROWS; y < end[1] * ROWS; y++) {
       c[1] = y;
       c[0] = x;
-      const bfloat256 v = convert_e4m3fn_to_bf16(v_u8_ld_tnsr_b(c, codes));
+      const bfloat256 v = convert_e4m3fn_to_bf16(as_e4m3fn256(v_u8_ld_tnsr_b(c, codes)));
       v_bf16_st_tnsr(c, out, v.v1);
       c[0] = x + 128;
       v_bf16_st_tnsr(c, out, v.v2);

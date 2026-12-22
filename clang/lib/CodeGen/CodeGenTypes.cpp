@@ -590,6 +590,10 @@ llvm::Type *CodeGenTypes::ConvertType(QualType T) {
   case BuiltinType::Id:                                                        \
     return ConvertType(getContext().getLogicalOperationType());
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
+    ResultType = llvm::Type::getInt8Ty(getLLVMContext());
+    break;
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
       ResultType = CGM.getHLSLRuntime().convertHLSLSpecificType(Ty);

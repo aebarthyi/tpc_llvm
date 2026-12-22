@@ -104,6 +104,8 @@ bool isTpcVectorType(QualType T, bool InVectMem) {
   T = T.getCanonicalType();
   if (auto VT = dyn_cast<VectorType>(T.getTypePtr()))
     if (const BuiltinType *BT = VT->getElementType()->getAs<BuiltinType>()) {
+      if (VT->getNumElements() == 256 && BT->isTPCStorageType())
+        return true;
       if (VT->getNumElements() == 256 &&
           (BT->getKind() == BuiltinType::Kind::SChar ||
            BT->getKind() == BuiltinType::Kind::UChar ||
@@ -209,6 +211,8 @@ static bool isBuiltinShortType(const BuiltinType *BT) {
   case BuiltinType::BFloat16:
   case BuiltinType::Float8_152:
   case BuiltinType::Float8_143:
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
     return true;
   default:
     return false;

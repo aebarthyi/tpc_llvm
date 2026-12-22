@@ -14,7 +14,7 @@
 // Such a schedule is used only if its values fit the vector registers and it
 // saves enough over the loop as it is (TPCModuloScheduling.cpp).
 
-static inline float64 dot256(tensor activation, int5 ac, uchar256 codes,
+static inline float64 dot256(tensor activation, int5 ac, e2m1fn256 codes,
                              float256 s, float64 acc) {
   const float256 w = convert_e2m1fn_to_f32(codes);
   acc = v_f32_mac_b(w.v1 * s.v1, v_f32_ld_tnsr_b(ac, activation), acc);
@@ -34,9 +34,9 @@ void main(tensor activation, tensor packed, tensor scales, tensor output) {
     const int5 ac = {k};
     const int5 ac2 = {k + 256};
     const uchar256 codes = v_u8_ld_tnsr_b(pc, packed, SW_UNPACK | SW_UNPCK_4_TO_8);
-    const uchar256 s = v_u8_ld_tnsr_b(sc, scales);
-    acc = dot256(activation, ac, codes, mx_expand_scales32_f32(s, 0), acc);
-    acc = dot256(activation, ac2, codes >> 4, mx_expand_scales32_f32(s, 8), acc);
+    const e8m0fnu256 s = as_e8m0fnu256(v_u8_ld_tnsr_b(sc, scales));
+    acc = dot256(activation, ac, as_e2m1fn256(codes), mx_expand_scales32_f32(s, 0), acc);
+    acc = dot256(activation, ac2, as_e2m1fn256(codes >> 4), mx_expand_scales32_f32(s, 8), acc);
   }
   v_f32_st_tnsr((int5){0}, output, acc);
 }

@@ -11970,7 +11970,7 @@ VectorExprEvaluator::VisitInitListExpr(const InitListExpr *E) {
 
   // MFloat8 type doesn't have constants and thus constant folding
   // is impossible.
-  if (EltTy->isMFloat8Type())
+  if (EltTy->isMFloat8Type() || EltTy->isTPCStorageType())
     return false;
 
   // The number of initializers can be less than the number of
@@ -16151,6 +16151,8 @@ GCCTypeClass EvaluateBuiltinClassifyType(QualType T,
 #include "clang/Basic/WebAssemblyReferenceTypes.def"
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) case BuiltinType::Id:
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
       return GCCTypeClass::None;
@@ -20513,6 +20515,10 @@ bool FloatExprEvaluator::VisitCastExpr(const CastExpr *E) {
   }
 
   case CK_FloatingCast: {
+    // There are no constants of TPC's storage formats.
+    if (SubExpr->getType()->isTPCStorageType() ||
+        E->getType()->isTPCStorageType())
+      return Error(E);
     if (!Visit(SubExpr))
       return false;
     return HandleFloatToFloatCast(Info, E, SubExpr->getType(), E->getType(),

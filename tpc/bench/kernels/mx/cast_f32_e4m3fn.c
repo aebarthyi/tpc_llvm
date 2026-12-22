@@ -30,7 +30,7 @@ void main(tensor a, tensor codes) {
       v.v4 = v_f32_ld_tnsr_b(c, a);
       c[0] = x;
       v.v1 = v_f32_ld_tnsr_b(c, a);
-      v_u8_st_tnsr(c, codes, convert_f32_to_e4m3fn(v));
+      v_u8_st_tnsr(c, codes, as_uchar256(convert_f32_to_e4m3fn(v)));
     }
   }
 }

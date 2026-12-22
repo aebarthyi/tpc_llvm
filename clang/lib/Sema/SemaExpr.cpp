@@ -6489,6 +6489,8 @@ static bool isPlaceholderToRemoveAsArg(QualType type) {
 #include "clang/Basic/WebAssemblyReferenceTypes.def"
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) case BuiltinType::Id:
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
 #define PLACEHOLDER_TYPE(ID, SINGLETON_ID)
@@ -7946,7 +7948,8 @@ static bool breakDownVectorType(QualType type, uint64_t &len,
   if (const VectorType *vecType = type->getAs<VectorType>()) {
     len = vecType->getNumElements();
     eltType = vecType->getElementType();
-    assert(eltType->isScalarType() || eltType->isMFloat8Type());
+    assert(eltType->isScalarType() || eltType->isMFloat8Type() ||
+           eltType->isTPCStorageType());
     return true;
   }
 
@@ -8115,6 +8118,17 @@ ExprResult Sema::prepareVectorSplat(QualType VectorTy, Expr *SplattedExpr) {
 
   if (DestElemTy == SplattedExpr->getType())
     return SplattedExpr;
+
+  // Only a value of the format itself goes into a vector of a TPC storage
+  // format.
+  if (DestElemTy->isTPCStorageType() ||
+      SplattedExpr->getType()->isTPCStorageType()) {
+    if (Context.hasSameUnqualifiedType(DestElemTy, SplattedExpr->getType()))
+      return SplattedExpr;
+    return Diag(SplattedExpr->getExprLoc(), diag::err_tpc_storage_type_cast)
+           << SplattedExpr->getType() << VectorTy
+           << SplattedExpr->getSourceRange();
+  }
 
   assert(DestElemTy->isFloatingType() ||
          DestElemTy->isIntegralOrEnumerationType());
@@ -8967,6 +8981,18 @@ QualType Sema::CheckConditionalOperands(ExprResult &Cond, ExprResult &LHS,
     return QualType();
   if (checkCondition(*this, Cond.get(), QuestionLoc))
     return QualType();
+
+  // Vectors of a TPC storage format have no operations, but this only copies.
+  if (const auto *VT = LHS.get()->getType()->getAs<VectorType>();
+      VT && VT->getElementType()->isTPCStorageType() &&
+      Context.hasSameUnqualifiedType(LHS.get()->getType(),
+                                     RHS.get()->getType())) {
+    LHS = DefaultLvalueConversion(LHS.get());
+    RHS = DefaultLvalueConversion(RHS.get());
+    if (LHS.isInvalid() || RHS.isInvalid())
+      return QualType();
+    return LHS.get()->getType().getUnqualifiedType();
+  }
 
   // Handle vectors.
   if (LHS.get()->getType()->isVectorType() ||
@@ -9844,7 +9870,8 @@ AssignConvertType Sema::CheckAssignmentConstraints(QualType LHSType,
       }
       return AssignConvertType::Incompatible;
     }
-    if (RHSType->isArithmeticType()) {
+    if (RHSType->isArithmeticType() &&
+        !LHSExtType->getElementType()->isTPCStorageType()) {
       // CK_VectorSplat does T -> vector T, so first cast to the element type.
       if (ConvertRHS)
         RHS = prepareVectorSplat(LHSType, RHS.get());
@@ -10838,6 +10865,11 @@ QualType Sema::CheckVectorOperands(ExprResult &LHS, ExprResult &RHS,
   // Any operation with MFloat8 type is only possible with C intrinsics
   if ((LHSVecType && LHSVecType->getElementType()->isMFloat8Type()) ||
       (RHSVecType && RHSVecType->getElementType()->isMFloat8Type()))
+    return InvalidOperands(Loc, LHS, RHS);
+
+  // TPC's storage formats have conversions only.
+  if ((LHSVecType && LHSVecType->getElementType()->isTPCStorageType()) ||
+      (RHSVecType && RHSVecType->getElementType()->isTPCStorageType()))
     return InvalidOperands(Loc, LHS, RHS);
 
   // AltiVec-style "vector bool op vector bool" combinations are allowed
@@ -22204,6 +22236,8 @@ ExprResult Sema::CheckPlaceholderExpr(Expr *E) {
 #include "clang/Basic/WebAssemblyReferenceTypes.def"
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) case BuiltinType::Id:
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
 #define BUILTIN_TYPE(Id, SingletonId) case BuiltinType::Id:

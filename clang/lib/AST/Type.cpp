@@ -2952,7 +2952,7 @@ static bool isTriviallyCopyableTypeImpl(const QualType &type,
 
   // Mfloat8 type is a special case as it not scalar, but is still trivially
   // copyable.
-  if (CanonicalType->isMFloat8Type())
+  if (CanonicalType->isMFloat8Type() || CanonicalType->isTPCStorageType())
     return true;
 
   if (const auto *RD = CanonicalType->getAsRecordDecl()) {
@@ -3673,6 +3673,10 @@ StringRef BuiltinType::getName(const PrintingPolicy &Policy) const {
   case Id:                                                                     \
     return Name;
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format)                                \
+  case Id:                                                                     \
+    return Name;
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId)                            \
   case Id:                                                                     \
     return #Name;
@@ -5262,6 +5266,8 @@ bool Type::canHaveNullability(bool ResultIfUnknown) const {
 #include "clang/Basic/WebAssemblyReferenceTypes.def"
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) case BuiltinType::Id:
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
     case BuiltinType::BuiltinFn:

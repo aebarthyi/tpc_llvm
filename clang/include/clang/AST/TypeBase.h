@@ -2649,6 +2649,8 @@ public:
   bool isF8_152Type() const;
 #endif
   bool isMFloat8Type() const;
+  /// A format of TPCTypes.def, only stored and converted.
+  bool isTPCStorageType() const;
   bool isFloat128Type() const;
   bool isIbm128Type() const;
   bool isRealType() const;         // C99 6.2.5p17 (real floating + integer)
@@ -3254,6 +3256,9 @@ public:
 // AMDGPU types
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) Id,
 #include "clang/Basic/AMDGPUTypes.def"
+// TPC storage formats
+#define TPC_TYPE(Name, Id, SingletonId, Format) Id,
+#include "clang/Basic/TPCTypes.def"
 // HLSL intangible Types
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) Id,
 #include "clang/Basic/HLSLIntangibleTypes.def"
@@ -9082,6 +9087,18 @@ inline bool Type::isBFloat16Type() const {
 
 inline bool Type::isMFloat8Type() const {
   return isSpecificBuiltinType(BuiltinType::MFloat8);
+}
+
+inline bool Type::isTPCStorageType() const {
+  if (const auto *BT = dyn_cast<BuiltinType>(CanonicalType))
+    switch (BT->getKind()) {
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
+      return true;
+    default:
+      break;
+    }
+  return false;
 }
 
 inline bool Type::isFloat128Type() const {

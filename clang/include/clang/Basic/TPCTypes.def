@@ -1,0 +1,23 @@
+//===-- TPCTypes.def - Storage formats of TPC kernels -----------*- C++ -*-===//
+//
+// The element and scale formats of OCP microscaling (MX) and NVFP4 in TPC-C,
+// predeclared on TPC like __mfp8 on AArch64: types to store and convert, not
+// to calculate with. An object of one is a byte.
+//
+// TPC_TYPE(Name, Id, SingletonId, Format)
+//   Format: the name LLVM's llvm.convert.*.arbitrary.fp have for it, or "" for
+//   bytes that hold two values and convert only as vectors.
+//
+//===----------------------------------------------------------------------===//
+
+// 8 bits, largest value 448, one NaN of each sign, no infinity.
+TPC_TYPE("__e4m3fn", TPCE4M3FN, TPCE4M3FNTy, "Float8E4M3FN")
+// A scale: 2^(code - 127), 255 is NaN; no sign, no zero.
+TPC_TYPE("__e8m0fnu", TPCE8M0FNU, TPCE8M0FNUTy, "Float8E8M0FNU")
+// 4 bits, largest value 6, no NaN: the low half of the byte, whose high half
+// does not matter.
+TPC_TYPE("__e2m1fn", TPCE2M1FN, TPCE2M1FNTy, "Float4E2M1FN")
+// Two e2m1fn, the first in the low half.
+TPC_TYPE("__e2m1fnx2", TPCE2M1FNx2, TPCE2M1FNx2Ty, "")
+
+#undef TPC_TYPE

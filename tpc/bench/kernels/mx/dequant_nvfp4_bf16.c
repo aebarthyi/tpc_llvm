@@ -21,12 +21,13 @@ static inline float64 scaled(float64 w, float64 s, float g) {
 }
 
 // Lane i of the result is lane first + i / 16 of s.
-static inline uchar256 expand16(uchar256 s, int first) {
+static inline e4m3fn256 expand16(uchar256 s, int first) {
   const uchar256 all = v_u8_mov_dual_group_all_b(s, 0xFFFFFFFF, 0, 0, 0, 0, MkWrA(3, 3, 3, 3), s, 1, 0);
-  return v_u8_shuffle_b(all, ((read_lane_id_1b_b() >> 4) + (unsigned char)first) | 0x80, 0, (uchar256)0);
+  return as_e4m3fn256(
+      v_u8_shuffle_b(all, ((read_lane_id_1b_b() >> 4) + (unsigned char)first) | 0x80, 0, (uchar256)0));
 }
 
-static inline void dequant(tensor out, int5 o, uchar256 codes, uchar256 scales, float g) {
+static inline void dequant(tensor out, int5 o, e2m1fn256 codes, e4m3fn256 scales, float g) {
   const float256 w = convert_e2m1fn_to_f32(codes);
   const float256 s = convert_e4m3fn_to_f32(scales);
   float256 r;
@@ -55,9 +56,9 @@ void main(tensor packed, tensor scales, tensor out, float global_scale) {
       const uchar256 codes = v_u8_ld_tnsr_b(p, packed, SW_UNPACK | SW_UNPCK_4_TO_8);
       const uchar256 s = v_u8_ld_tnsr_b(c, scales);
       o[0] = x;
-      dequant(out, o, codes, expand16(s, 0), global_scale);
+      dequant(out, o, as_e2m1fn256(codes), expand16(s, 0), global_scale);
       o[0] = x + 256;
-      dequant(out, o, codes >> 4, expand16(s, 16), global_scale);
+      dequant(out, o, as_e2m1fn256(codes >> 4), expand16(s, 16), global_scale);
     }
   }
 }

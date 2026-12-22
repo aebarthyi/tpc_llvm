@@ -41,7 +41,7 @@ void main(tensor a, tensor packed) {
       hi.v3 = v_f32_ld_tnsr_b(c, a);
       c[0] = x + 448;
       hi.v4 = v_f32_ld_tnsr_b(c, a);
-      const uchar256 codes = convert_f32_to_e2m1fn(lo) | (convert_f32_to_e2m1fn(hi) << 4);
+      const uchar256 codes = as_uchar256(convert_f32_to_e2m1fn(lo)) | (as_uchar256(convert_f32_to_e2m1fn(hi)) << 4);
       v_u8_st_tnsr(p, packed, codes, SW_PACK | SW_PCK_8_TO_4);
     }
   }

@@ -1158,6 +1158,9 @@ enum PredefinedTypeIDs {
 // \brief AMDGPU types with auto numeration
 #define AMDGPU_TYPE(Name, Id, SingletonId, Width, Align) PREDEF_TYPE_##Id##_ID,
 #include "clang/Basic/AMDGPUTypes.def"
+// \brief TPC storage formats with auto numeration
+#define TPC_TYPE(Name, Id, SingletonId, Format) PREDEF_TYPE_##Id##_ID,
+#include "clang/Basic/TPCTypes.def"
 // \brief HLSL intangible types with auto numeration
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) PREDEF_TYPE_##Id##_ID,
 #include "clang/Basic/HLSLIntangibleTypes.def"
@@ -1174,8 +1177,8 @@ enum PredefinedTypeIDs {
 /// Type IDs for non-predefined types will start at
 /// NUM_PREDEF_TYPE_IDs.
 #ifdef LLVM_TPC_COMPILER
-// Upstream's count plus TPC's two Float8 types.
-const unsigned NUM_PREDEF_TYPE_IDS = 531;
+// Upstream's count plus TPC's two Float8 types and four storage formats.
+const unsigned NUM_PREDEF_TYPE_IDS = 535;
 #else
 const unsigned NUM_PREDEF_TYPE_IDS = 529;
 #endif

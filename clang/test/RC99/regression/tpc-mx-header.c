@@ -4,7 +4,7 @@
 // tpc-mx.h, which tpc-special.h includes: the OCP microscaling formats
 // (e2m1fn, e8m0fnu, e4m3fn). Every function is declared on gaudi2 and on no
 // other target yet; tpc/bench/kernels/mx checks their results against a
-// Python reference of the formats.
+// Python reference of the formats, tpc/difftest/kernels/mx_types.c the packing.
 
 typedef __typeof__(convert_e2m1fn_to_f32) t0;
 typedef __typeof__(convert_e2m1fn_to_bf16) t1;
@@ -33,6 +33,9 @@ typedef __typeof__(mx_collect32x4_i16) t23;
 typedef __typeof__(mx_order32x4_i16) t24;
 typedef __typeof__(mx_expand_scales32_f32) t25;
 typedef __typeof__(mx_expand_scales32_bf16) t26;
+typedef __typeof__(mx_unpack_low_e2m1fn) t27;
+typedef __typeof__(mx_unpack_high_e2m1fn) t28;
+typedef __typeof__(mx_pack_e2m1fn) t29;
 
 void main() {}
 

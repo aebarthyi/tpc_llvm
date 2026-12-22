@@ -20,7 +20,7 @@ static inline bfloat128 scaled(bfloat128 w, bfloat128 s) {
   return as_bfloat128(as_ushort128(w * s) | (as_ushort128(w) & 0x8000));
 }
 
-static inline void dequant(tensor out, int5 o, uchar256 codes, bfloat256 s) {
+static inline void dequant(tensor out, int5 o, e2m1fn256 codes, bfloat256 s) {
   const bfloat256 w = convert_e2m1fn_to_bf16(codes);
   v_bf16_st_tnsr(o, out, scaled(w.v1, s.v1));
   o[0] += 128;
@@ -40,11 +40,11 @@ void main(tensor packed, tensor scales, tensor out) {
     for (int y = start[1] * ROWS; y < end[1] * ROWS; y++) {
       p[1] = c[1] = o[1] = y;
       const uchar256 codes = v_u8_ld_tnsr_b(p, packed, SW_UNPACK | SW_UNPCK_4_TO_8);
-      const uchar256 s = v_u8_ld_tnsr_b(c, scales);
+      const e8m0fnu256 s = as_e8m0fnu256(v_u8_ld_tnsr_b(c, scales));
       o[0] = x;
-      dequant(out, o, codes, mx_expand_scales32_bf16(s, 0));
+      dequant(out, o, as_e2m1fn256(codes), mx_expand_scales32_bf16(s, 0));
       o[0] = x + 256;
-      dequant(out, o, codes >> 4, mx_expand_scales32_bf16(s, 8));
+      dequant(out, o, as_e2m1fn256(codes >> 4), mx_expand_scales32_bf16(s, 8));
     }
   }
 }

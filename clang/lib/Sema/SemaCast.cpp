@@ -3141,6 +3141,35 @@ void CastOperation::CheckCStyleCast() {
     return;
   }
 
+  // A value of a TPC storage format converts to and from float and bf16. Which
+  // power of two a scale takes is for its quantizer to say.
+  if ((SrcType->isTPCStorageType() || DestType->isTPCStorageType()) &&
+      !SrcType->isVectorType()) {
+    if (const auto *VT = DestType->getAs<ExtVectorType>();
+        VT && Self.Context.hasSameUnqualifiedType(VT->getElementType(),
+                                                  SrcType)) {
+      Kind = CK_VectorSplat;
+      return;
+    }
+    if (Self.Context.hasSameUnqualifiedType(DestType, SrcType)) {
+      Kind = CK_NoOp;
+      return;
+    }
+    const bool From = SrcType->isTPCStorageType();
+    const QualType Format = From ? SrcType : DestType;
+    const QualType Value = From ? DestType : SrcType;
+    if ((Value->isFloat32Type() || Value->isBFloat16Type()) &&
+        !Format->isSpecificBuiltinType(BuiltinType::TPCE2M1FNx2) &&
+        (From || !Format->isSpecificBuiltinType(BuiltinType::TPCE8M0FNU))) {
+      Kind = CK_FloatingCast;
+      return;
+    }
+    Self.Diag(OpRange.getBegin(), diag::err_tpc_storage_type_cast)
+        << SrcType << DestType << SrcExpr.get()->getSourceRange();
+    SrcExpr = ExprError();
+    return;
+  }
+
   if (!DestType->isScalarType() && !DestType->isVectorType() &&
       !DestType->isMatrixType()) {
     if (const RecordType *DestRecordTy =

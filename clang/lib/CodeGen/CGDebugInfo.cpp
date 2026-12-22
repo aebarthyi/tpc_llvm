@@ -1141,6 +1141,11 @@ llvm::DIType *CGDebugInfo::CreateType(const BuiltinType *BT) {
     return SingletonId;                                                        \
   }
 #include "clang/Basic/AMDGPUTypes.def"
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
+    return DBuilder.createBasicType(BT->getName(CGM.getLangOpts()),
+                                    CGM.getContext().getTypeSize(BT),
+                                    llvm::dwarf::DW_ATE_unsigned_char);
   case BuiltinType::UChar:
   case BuiltinType::Char_U:
     Encoding = llvm::dwarf::DW_ATE_unsigned_char;

@@ -15,16 +15,28 @@
 // e8m0fnu per 32; NVFP4 = e2m1fn with one e4m3fn scale per 16 and an f32
 // scale per tensor.
 //
-// Values travel in uchar256 vectors, one per byte, in element order. Packed
-// e2m1fn (two per byte, element 2i in the low nibble of byte i, as every
-// MXFP4 checkpoint stores it) is unpacked by the tensor load and packed by the
-// tensor store, 512 values at a time:
-//   v_u8_ld_tnsr_b(c, t, SW_UNPACK | SW_UNPCK_4_TO_8)   reads 256 bytes at
-//       byte c[0]: lane i holds value i in its low nibble and value 256 + i
-//       in its high nibble. The e2m1fn decoders read the low nibble only;
-//       decode the high half as codes >> 4.
-//   v_u8_st_tnsr(c, t, lo | hi << 4, SW_PACK | SW_PCK_8_TO_4)   writes 256
-//       bytes: values 0-255 from the low nibbles, 256-511 from the high.
+// Each format is a type, to store and convert but not to calculate with:
+//   __e4m3fn, __e8m0fnu,       one value in a byte; an __e2m1fn is the low
+//   __e2m1fn                   nibble, and the high one does not matter
+//   e4m3fn256, e8m0fnu256,     256 of them in a vector, in element order
+//   e2m1fn256
+//   __e2m1fnx2, e2m1fn512      two e2m1fn to a byte, element 2i in the low
+//                              nibble of byte i, as MXFP4 checkpoints store
+//                              them; 512 in a vector
+// (Only the vectors have plain names: kernels have functions called e4m3fn.)
+// They have no arithmetic, comparisons or implicit conversions. A cast converts
+// one value, (float)x or (__e4m3fn)y, between float or bf16 and __e4m3fn or
+// __e2m1fn, and from __e8m0fnu; the functions below convert vectors. as_e4m3fn256(bytes),
+// as_uchar256(codes) and the like take the bits as they are.
+//
+// Tensor accesses are of bytes: as_e4m3fn256(v_u8_ld_tnsr_b(c, t)). For packed
+// e2m1fn they can unpack and pack, 512 values at a time, without a function:
+//   x = v_u8_ld_tnsr_b(c, t, SW_UNPACK | SW_UNPCK_4_TO_8)   reads 256 bytes at
+//       byte c[0]: as_e2m1fn256(x) holds values 0-255 and as_e2m1fn256(x >> 4)
+//       values 256-511.
+//   v_u8_st_tnsr(c, t, as_uchar256(lo) | as_uchar256(hi) << 4,
+//                SW_PACK | SW_PCK_8_TO_4)   writes 256 bytes: values 0-255
+//       from lo, 256-511 from hi, as the encoders return them (high nibble 0).
 //
 // Rounding is to nearest, ties to even; conversions to e2m1fn and e4m3fn
 // saturate (to 6 and 448). NaN converts to e4m3fn 0x7f and to an e2m1fn zero
@@ -38,19 +50,40 @@
 #if defined(__gaudi2__) && !defined(TPC_MX_H_INCLUDED)
 #define TPC_MX_H_INCLUDED
 
+typedef __e4m3fn __attribute__((ext_vector_type(256))) e4m3fn256;
+typedef __e8m0fnu __attribute__((ext_vector_type(256))) e8m0fnu256;
+typedef __e2m1fn __attribute__((ext_vector_type(256))) e2m1fn256;
+typedef __e2m1fnx2 __attribute__((ext_vector_type(256))) e2m1fn512;
+
+// The bits of a value of the same size; as_uchar and as_uchar256 go back.
+#define as_e4m3fn(x) __builtin_astype((x), __e4m3fn)
+#define as_e8m0fnu(x) __builtin_astype((x), __e8m0fnu)
+#define as_e2m1fn(x) __builtin_astype((x), __e2m1fn)
+#define as_e2m1fnx2(x) __builtin_astype((x), __e2m1fnx2)
+#define as_e4m3fn256(x) __builtin_astype((x), e4m3fn256)
+#define as_e8m0fnu256(x) __builtin_astype((x), e8m0fnu256)
+#define as_e2m1fn256(x) __builtin_astype((x), e2m1fn256)
+#define as_e2m1fn512(x) __builtin_astype((x), e2m1fn512)
+
 // Decoding: .v1 holds the first elements, as convert_* with SW_LINEAR does.
-float256 convert_e2m1fn_to_f32(uchar256 codes);
-bfloat256 convert_e2m1fn_to_bf16(uchar256 codes);
-float256 convert_e4m3fn_to_f32(uchar256 codes);
-bfloat256 convert_e4m3fn_to_bf16(uchar256 codes);
-float256 convert_e8m0fnu_to_f32(uchar256 codes);
-bfloat256 convert_e8m0fnu_to_bf16(uchar256 codes);
+float256 convert_e2m1fn_to_f32(e2m1fn256 codes);
+bfloat256 convert_e2m1fn_to_bf16(e2m1fn256 codes);
+float256 convert_e4m3fn_to_f32(e4m3fn256 codes);
+bfloat256 convert_e4m3fn_to_bf16(e4m3fn256 codes);
+float256 convert_e8m0fnu_to_f32(e8m0fnu256 codes);
+bfloat256 convert_e8m0fnu_to_bf16(e8m0fnu256 codes);
 
 // Encoding.
-uchar256 convert_f32_to_e2m1fn(float256 x);
-uchar256 convert_bf16_to_e2m1fn(bfloat256 x);
-uchar256 convert_f32_to_e4m3fn(float256 x);
-uchar256 convert_bf16_to_e4m3fn(bfloat256 x);
+e2m1fn256 convert_f32_to_e2m1fn(float256 x);
+e2m1fn256 convert_bf16_to_e2m1fn(bfloat256 x);
+e4m3fn256 convert_f32_to_e4m3fn(float256 x);
+e4m3fn256 convert_bf16_to_e4m3fn(bfloat256 x);
+
+// Packed e2m1fn in registers or local memory: elements 0-255 and 256-511 of x,
+// and the reverse.
+e2m1fn256 mx_unpack_low_e2m1fn(e2m1fn512 x);
+e2m1fn256 mx_unpack_high_e2m1fn(e2m1fn512 x);
+e2m1fn512 mx_pack_e2m1fn(e2m1fn256 low, e2m1fn256 high);
 
 // Block scaling. A block is 32 consecutive elements: 32 lanes of a bf16
 // vector (a dual group), half of an f32 vector.
@@ -107,7 +140,7 @@ bfloat128 mx_scale_reciprocal_bf16(short128 code);
 // Lane i of the result is lane first + i / 32 of scales: the scales of 8
 // blocks in lanes first..first + 7 (first <= 56) become one byte per element
 // of 256 elements.
-uchar256 mx_expand_scales32(uchar256 scales, int first);
+e8m0fnu256 mx_expand_scales32(e8m0fnu256 scales, int first);
 
 // The scales of those 256 elements already decoded, in the order of
 // convert_*: element i gets 2^(scales[first + i / 32] - 127), with
@@ -115,7 +148,7 @@ uchar256 mx_expand_scales32(uchar256 scales, int first);
 // (first <= 56). Cheaper than convert_e8m0fnu_*(mx_expand_scales32(scales,
 // first)), and the calls for first and first + 8 of a multiple of 16 share
 // most of their work.
-float256 mx_expand_scales32_f32(uchar256 scales, int first);
-bfloat256 mx_expand_scales32_bf16(uchar256 scales, int first);
+float256 mx_expand_scales32_f32(e8m0fnu256 scales, int first);
+bfloat256 mx_expand_scales32_bf16(e8m0fnu256 scales, int first);
 
 #endif // TPC_MX_H_INCLUDED

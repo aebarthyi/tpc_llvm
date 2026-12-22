@@ -869,6 +869,10 @@ let Class = BuiltinType in {
       case BuiltinType::ID: return ctx.SINGLETON_ID;
 #include "clang/Basic/AMDGPUTypes.def"
 
+#define TPC_TYPE(NAME, ID, SINGLETON_ID, FORMAT) \
+      case BuiltinType::ID: return ctx.SINGLETON_ID;
+#include "clang/Basic/TPCTypes.def"
+
 #define HLSL_INTANGIBLE_TYPE(NAME, ID, SINGLETON_ID) \
       case BuiltinType::ID: return ctx.SINGLETON_ID;
 #include "clang/Basic/HLSLIntangibleTypes.def"

@@ -1637,7 +1637,8 @@ void InitListChecker::CheckSubElementType(const InitializedEntity &Entity,
 
   } else {
     assert((ElemType->isRecordType() || ElemType->isVectorType() ||
-            ElemType->isOpenCLSpecificType() || ElemType->isMFloat8Type()) &&
+            ElemType->isOpenCLSpecificType() || ElemType->isMFloat8Type() ||
+            ElemType->isTPCStorageType()) &&
            "Unexpected type");
 
     // C99 6.7.8p13:

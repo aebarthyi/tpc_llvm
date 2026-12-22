@@ -25,8 +25,8 @@ void main(tensor packed, tensor out) {
     for (int y = start[1] * ROWS; y < end[1] * ROWS; y++) {
       p[1] = o[1] = y;
       const uchar256 codes = v_u8_ld_tnsr_b(p, packed, SW_UNPACK | SW_UNPCK_4_TO_8);
-      const bfloat256 lo = convert_e2m1fn_to_bf16(codes);
-      const bfloat256 hi = convert_e2m1fn_to_bf16(codes >> 4);
+      const bfloat256 lo = convert_e2m1fn_to_bf16(as_e2m1fn256(codes));
+      const bfloat256 hi = convert_e2m1fn_to_bf16(as_e2m1fn256(codes >> 4));
       o[0] = x;
       v_bf16_st_tnsr(o, out, lo.v1);
       o[0] = x + 128;

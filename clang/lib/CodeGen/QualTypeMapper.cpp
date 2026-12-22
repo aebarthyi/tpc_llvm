@@ -263,6 +263,10 @@ QualTypeMapper::convertBuiltinType(const BuiltinType *BT) {
 #include "clang/Basic/AMDGPUTypes.def"
     llvm::reportFatalInternalError(
         "AMDGPU types not yet supported in ABI lowering library");
+#define TPC_TYPE(Name, Id, SingletonId, Format) case BuiltinType::Id:
+#include "clang/Basic/TPCTypes.def"
+    llvm::reportFatalInternalError(
+        "TPC types not yet supported in ABI lowering library");
 #define HLSL_INTANGIBLE_TYPE(Name, Id, SingletonId) case BuiltinType::Id:
 #include "clang/Basic/HLSLIntangibleTypes.def"
     llvm::reportFatalInternalError(

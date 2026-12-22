@@ -75,12 +75,12 @@ __TPC_MX_FN minifloat256 __tpc_mx_e2m1fn_to_fp8(uchar256 codes) {
   return (minifloat256)v_u8_shuffle_b(__tpc_mx_e2m1fn_table(), codes | 0x80, 0, (uchar256)0);
 }
 
-__TPC_MX_FN float256 convert_e2m1fn_to_f32(uchar256 codes) {
-  return convert_minifloat256_to_float256(__tpc_mx_e2m1fn_to_fp8(__tpc_mx_order32(codes)), 0);
+__TPC_MX_FN float256 convert_e2m1fn_to_f32(e2m1fn256 codes) {
+  return convert_minifloat256_to_float256(__tpc_mx_e2m1fn_to_fp8(__tpc_mx_order32(as_uchar256(codes))), 0);
 }
 
-__TPC_MX_FN bfloat256 convert_e2m1fn_to_bf16(uchar256 codes) {
-  return convert_minifloat256_to_bfloat256(__tpc_mx_e2m1fn_to_fp8(__tpc_mx_order16(codes)), 0);
+__TPC_MX_FN bfloat256 convert_e2m1fn_to_bf16(e2m1fn256 codes) {
+  return convert_minifloat256_to_bfloat256(__tpc_mx_e2m1fn_to_fp8(__tpc_mx_order16(as_uchar256(codes))), 0);
 }
 
 // e4m3fn codes with exponent 15 and a value (0x78-0x7e, 0xf8-0xfe) go to
@@ -97,9 +97,9 @@ __TPC_MX_FN bfloat256 convert_e2m1fn_to_bf16(uchar256 codes) {
 #define __TPC_MX_RAISE_F32(v, f) v = as_float64(as_uint64(v) + (as_uint64(f) & 0x00800000))
 #define __TPC_MX_RAISE_BF16(v, f) v = as_bfloat128(as_ushort128(v) + (as_ushort128(f) & 0x0080))
 
-__TPC_MX_FN float256 convert_e4m3fn_to_f32(uchar256 codes) {
-  codes = __tpc_mx_order32(codes);
-  __TPC_MX_E4M3FN_SPLIT(codes, value, flag)
+__TPC_MX_FN float256 convert_e4m3fn_to_f32(e4m3fn256 codes) {
+  const uchar256 bytes = __tpc_mx_order32(as_uchar256(codes));
+  __TPC_MX_E4M3FN_SPLIT(bytes, value, flag)
   float256 r = convert_minifloat256_to_float256(value, 0);
   const float256 f = convert_minifloat256_to_float256(flag, 0);
   __TPC_MX_RAISE_F32(r.v1, f.v1);
@@ -109,9 +109,9 @@ __TPC_MX_FN float256 convert_e4m3fn_to_f32(uchar256 codes) {
   return r;
 }
 
-__TPC_MX_FN bfloat256 convert_e4m3fn_to_bf16(uchar256 codes) {
-  codes = __tpc_mx_order16(codes);
-  __TPC_MX_E4M3FN_SPLIT(codes, value, flag)
+__TPC_MX_FN bfloat256 convert_e4m3fn_to_bf16(e4m3fn256 codes) {
+  const uchar256 bytes = __tpc_mx_order16(as_uchar256(codes));
+  __TPC_MX_E4M3FN_SPLIT(bytes, value, flag)
   bfloat256 r = convert_minifloat256_to_bfloat256(value, 0);
   const bfloat256 f = convert_minifloat256_to_bfloat256(flag, 0);
   __TPC_MX_RAISE_BF16(r.v1, f.v1);
@@ -137,8 +137,8 @@ __TPC_MX_FN bfloat128 __tpc_mx_e8m0fnu_bf16(ushort128 c) {
   return as_bfloat128(b);
 }
 
-__TPC_MX_FN float256 convert_e8m0fnu_to_f32(uchar256 codes) {
-  const uint256 w = convert_uchar256_to_uint256(codes, SW_LINEAR);
+__TPC_MX_FN float256 convert_e8m0fnu_to_f32(e8m0fnu256 codes) {
+  const uint256 w = convert_uchar256_to_uint256(as_uchar256(codes), SW_LINEAR);
   float256 r;
   r.v1 = __tpc_mx_e8m0fnu_f32(w.v1);
   r.v2 = __tpc_mx_e8m0fnu_f32(w.v2);
@@ -147,8 +147,8 @@ __TPC_MX_FN float256 convert_e8m0fnu_to_f32(uchar256 codes) {
   return r;
 }
 
-__TPC_MX_FN bfloat256 convert_e8m0fnu_to_bf16(uchar256 codes) {
-  const ushort256 w = convert_uchar256_to_ushort256(codes, SW_LINEAR);
+__TPC_MX_FN bfloat256 convert_e8m0fnu_to_bf16(e8m0fnu256 codes) {
+  const ushort256 w = convert_uchar256_to_ushort256(as_uchar256(codes), SW_LINEAR);
   bfloat256 r;
   r.v1 = __tpc_mx_e8m0fnu_bf16(w.v1);
   r.v2 = __tpc_mx_e8m0fnu_bf16(w.v2);
@@ -186,20 +186,20 @@ __TPC_MX_FN short128 __tpc_mx_bf16_to_e2m1fn(bfloat128 x) {
   return k | (as_short128(as_ushort128(x) >> 12) & 8);
 }
 
-__TPC_MX_FN uchar256 convert_f32_to_e2m1fn(float256 x) {
+__TPC_MX_FN e2m1fn256 convert_f32_to_e2m1fn(float256 x) {
   uint256 w;
   w.v1 = as_uint64(__tpc_mx_f32_to_e2m1fn(x.v1));
   w.v2 = as_uint64(__tpc_mx_f32_to_e2m1fn(x.v2));
   w.v3 = as_uint64(__tpc_mx_f32_to_e2m1fn(x.v3));
   w.v4 = as_uint64(__tpc_mx_f32_to_e2m1fn(x.v4));
-  return convert_uint256_to_uchar256(w, SW_LINEAR);
+  return as_e2m1fn256(convert_uint256_to_uchar256(w, SW_LINEAR));
 }
 
-__TPC_MX_FN uchar256 convert_bf16_to_e2m1fn(bfloat256 x) {
+__TPC_MX_FN e2m1fn256 convert_bf16_to_e2m1fn(bfloat256 x) {
   ushort256 w;
   w.v1 = as_ushort128(__tpc_mx_bf16_to_e2m1fn(x.v1));
   w.v2 = as_ushort128(__tpc_mx_bf16_to_e2m1fn(x.v2));
-  return convert_ushort256_to_uchar256(w, SW_LINEAR);
+  return as_e2m1fn256(convert_ushort256_to_uchar256(w, SW_LINEAR));
 }
 
 // e4m3fn from two fp8_143 conversions. Below 128 fp8_143 is e4m3fn. From 128
@@ -214,7 +214,7 @@ __TPC_MX_FN uchar256 __tpc_mx_e4m3fn_pick(uchar256 direct, uchar256 halved) {
   return v_u8_sel_eq_u8_b(m, 0x7f, direct, r);
 }
 
-__TPC_MX_FN uchar256 convert_f32_to_e4m3fn(float256 x) {
+__TPC_MX_FN e4m3fn256 convert_f32_to_e4m3fn(float256 x) {
   float256 h;
   h.v1 = x.v1 * 0.5f;
   h.v2 = x.v2 * 0.5f;
@@ -222,16 +222,46 @@ __TPC_MX_FN uchar256 convert_f32_to_e4m3fn(float256 x) {
   h.v4 = x.v4 * 0.5f;
   const uchar256 direct = (uchar256)convert_float256_to_minifloat256(x, SW_RHNE | SW_LINEAR);
   const uchar256 halved = (uchar256)convert_float256_to_minifloat256(h, SW_RHNE | SW_LINEAR | SW_CLIP_FP);
-  return __tpc_mx_e4m3fn_pick(direct, halved);
+  return as_e4m3fn256(__tpc_mx_e4m3fn_pick(direct, halved));
 }
 
-__TPC_MX_FN uchar256 convert_bf16_to_e4m3fn(bfloat256 x) {
+__TPC_MX_FN e4m3fn256 convert_bf16_to_e4m3fn(bfloat256 x) {
   bfloat256 h;
   h.v1 = x.v1 * (bf16)0.5f;
   h.v2 = x.v2 * (bf16)0.5f;
   const uchar256 direct = (uchar256)convert_bfloat256_to_minifloat256(x, SW_RHNE | SW_LINEAR);
   const uchar256 halved = (uchar256)convert_bfloat256_to_minifloat256(h, SW_RHNE | SW_LINEAR | SW_CLIP_FP);
-  return __tpc_mx_e4m3fn_pick(direct, halved);
+  return as_e4m3fn256(__tpc_mx_e4m3fn_pick(direct, halved));
+}
+
+/////////////////////////////////// PACKED E2M1FN /////////////////////////////////////////////////
+
+// Byte l of pairs, the dual groups of the wanted half of x twice each, takes
+// byte l / 2 of that half. Even lanes hold their code in the low nibble, odd
+// ones in the high.
+__TPC_MX_FN e2m1fn256 __tpc_mx_unpack_e2m1fn(uchar256 pairs) {
+  const uchar256 lane = read_lane_id_1b_b();
+  const uchar256 r = v_u8_shuffle_b(pairs, ((lane & 63) >> 1) | ((lane >> 1) & 32) | 0x80, 0, pairs, 1, 0);
+  return as_e2m1fn256(v_u8_sel_eq_u8_b(lane & 1, 0, r, r >> 4));
+}
+
+__TPC_MX_FN e2m1fn256 mx_unpack_low_e2m1fn(e2m1fn512 x) {
+  const uchar256 b = as_uchar256(x);
+  return __tpc_mx_unpack_e2m1fn(v_u8_mov_dual_group_all_b(b, 0xFFFFFFFF, 0, 0, 1, 1, __TPC_MX_WR_ALL, b, 1, 0));
+}
+
+__TPC_MX_FN e2m1fn256 mx_unpack_high_e2m1fn(e2m1fn512 x) {
+  const uchar256 b = as_uchar256(x);
+  return __tpc_mx_unpack_e2m1fn(v_u8_mov_dual_group_all_b(b, 0xFFFFFFFF, 2, 2, 3, 3, __TPC_MX_WR_ALL, b, 1, 0));
+}
+
+// Two codes of a 16-bit lane into its low byte, and those bytes together.
+__TPC_MX_FN e2m1fn512 mx_pack_e2m1fn(e2m1fn256 low, e2m1fn256 high) {
+  const ushort128 l = as_ushort128(low) & 0x0f0f, h = as_ushort128(high) & 0x0f0f;
+  ushort256 w;
+  w.v1 = (l | (l >> 4)) & 0xff;
+  w.v2 = (h | (h >> 4)) & 0xff;
+  return as_e2m1fn512(convert_ushort256_to_uchar256(w, SW_LINEAR));
 }
 
 /////////////////////////////////// BLOCK SCALING /////////////////////////////////////////////////
@@ -423,9 +453,11 @@ __TPC_MX_FN bfloat128 mx_scale_reciprocal_bf16(short128 code) {
 
 // Copy dual group 0 (lanes 0-63) to all four, then shuffle lane i from lane
 // first + i / 32 of its dual group.
-__TPC_MX_FN uchar256 mx_expand_scales32(uchar256 scales, int first) {
-  const uchar256 all = v_u8_mov_dual_group_all_b(scales, 0xFFFFFFFF, 0, 0, 0, 0, MkWrA(3, 3, 3, 3), scales, 1, 0);
-  return v_u8_shuffle_b(all, ((read_lane_id_1b_b() >> 5) + (unsigned char)first) | 0x80, 0, (uchar256)0);
+__TPC_MX_FN e8m0fnu256 mx_expand_scales32(e8m0fnu256 scales, int first) {
+  const uchar256 s = as_uchar256(scales);
+  const uchar256 all = v_u8_mov_dual_group_all_b(s, 0xFFFFFFFF, 0, 0, 0, 0, MkWrA(3, 3, 3, 3), s, 1, 0);
+  return as_e8m0fnu256(
+      v_u8_shuffle_b(all, ((read_lane_id_1b_b() >> 5) + (unsigned char)first) | 0x80, 0, (uchar256)0));
 }
 
 // Lanes first..first + 15 of scales (first a multiple of 16, so that they are
@@ -446,8 +478,8 @@ __TPC_MX_FN uchar256 __tpc_mx_gather16(uchar256 scales, int first, int shift) {
 // lanes of dual group d hold block 2 q + d / 2. Codes first & ~15 .. + 7 are
 // in group 0 of each dual group, the next 8 in group 1 (bit 5 of a 32-bit
 // shuffle's control picks the source group, bits 0-2 the element).
-__TPC_MX_FN float256 mx_expand_scales32_f32(uchar256 scales, int first) {
-  const float64 s = __tpc_mx_e8m0fnu_f32(as_uint64(__tpc_mx_gather16(scales, first & ~15, 2)));
+__TPC_MX_FN float256 mx_expand_scales32_f32(e8m0fnu256 scales, int first) {
+  const float64 s = __tpc_mx_e8m0fnu_f32(as_uint64(__tpc_mx_gather16(as_uchar256(scales), first & ~15, 2)));
   const float64 all = v_f32_mov_dual_group_all_b(s, 0xFFFFFFFF, 0, 0, 0, 0, __TPC_MX_WR_ALL, s, 1, 0);
   const uchar256 d2 = (read_lane_id_1b_b() >> 7) | (unsigned char)(0x80 | ((first & 8) << 2));
   float256 r;
@@ -460,8 +492,8 @@ __TPC_MX_FN float256 mx_expand_scales32_f32(uchar256 scales, int first) {
 
 // bf16: lane l of vector q is element 128 q + l, of block 4 q + l / 32, the
 // dual group of the lane. The 16 codes are elements 0-15 of group 0.
-__TPC_MX_FN bfloat256 mx_expand_scales32_bf16(uchar256 scales, int first) {
-  const bfloat128 s = __tpc_mx_e8m0fnu_bf16(as_ushort128(__tpc_mx_gather16(scales, first & ~15, 1)));
+__TPC_MX_FN bfloat256 mx_expand_scales32_bf16(e8m0fnu256 scales, int first) {
+  const bfloat128 s = __tpc_mx_e8m0fnu_bf16(as_ushort128(__tpc_mx_gather16(as_uchar256(scales), first & ~15, 1)));
   const bfloat128 all = v_bf16_mov_dual_group_all_b(s, 0xFFFFFFFF, 0, 0, 0, 0, __TPC_MX_WR_ALL, s, 1, 0);
   const uchar256 d = (read_lane_id_1b_b() >> 6) | (unsigned char)(0x80 | (first & 8));
   bfloat256 r;

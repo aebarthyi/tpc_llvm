@@ -43,7 +43,7 @@ void main(tensor x, tensor q, tensor scales) {
       y.v1 = quantize(y.v1, mx_spread_bf16(r, 0));
       y.v2 = quantize(y.v2, mx_spread_bf16(r, 1));
       c[0] = i;
-      v_u8_st_tnsr(c, q, convert_bf16_to_e4m3fn(y));
+      v_u8_st_tnsr(c, q, as_uchar256(convert_bf16_to_e4m3fn(y)));
       group_scales = v_i16_sel_eq_i16_b(pair, (short)(i / 256), code, group_scales);
     }
     const ushort256 both = {as_ushort128(group_scales), 0};
