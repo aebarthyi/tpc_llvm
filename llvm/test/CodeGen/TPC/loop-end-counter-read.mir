@@ -1,0 +1,204 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpclatresolver %s -o - | FileCheck %s
+
+# In the last instructions of a LOOP a MOV in the load slot may not read the
+# loop counter, one in the SPU slot may. The first loop's MOV moves to its
+# bundle's empty SPU slot, so no NOPs follow it. In the second loop the SPU slot
+# is taken, and the MOV waits for the distance.
+
+# CHECK-LABEL: name: spu_slot_empty
+# CHECK:       bb.1.loop:
+# CHECK:         $s7 = MOVssp $s32
+# CHECK-NEXT:    NOPld
+# CHECK-NEXT:    NOPv
+# CHECK-NEXT:    NOPst
+# CHECK-NEXT:  }
+# CHECK-NEXT:  LOOPEND
+
+# CHECK-LABEL: name: spu_slot_taken
+# CHECK:       bb.1.loop:
+# CHECK:         $s7 = MOV_ld_ssp $s32
+# CHECK:         NOPv
+# CHECK:       }
+# CHECK-NEXT:  NOP
+# CHECK:       LOOPEND
+
+--- |
+  define void @spu_slot_empty() {
+  entry:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+  define void @spu_slot_taken() {
+  entry:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+...
+---
+name:            spu_slot_empty
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1, %bb.2
+    liveins: $s0, $s1, $s2, $s3, $s4, $s5, $s6, $s7
+
+    LOOPisi 0, $s0, 8, 2, %bb.2, implicit-def $s32
+
+  bb.1.loop:
+    successors: %bb.1, %bb.2
+    liveins: $s0, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s32
+
+    BUNDLE implicit-def $s1, implicit $s1, implicit $sprf_true {
+      $s1 = ADDsip $s1, 1, 2, 0, $s1, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s2, implicit $s2, implicit $sprf_true {
+      $s2 = ADDsip $s2, 1, 2, 0, $s2, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s3, implicit $s3, implicit $sprf_true {
+      $s3 = ADDsip $s3, 1, 2, 0, $s3, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s4, implicit $s4, implicit $sprf_true {
+      $s4 = ADDsip $s4, 1, 2, 0, $s4, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s5, implicit $s5, implicit $sprf_true {
+      $s5 = ADDsip $s5, 1, 2, 0, $s5, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s6, implicit $s6, implicit $sprf_true {
+      $s6 = ADDsip $s6, 1, 2, 0, $s6, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s1, implicit $s1, implicit $sprf_true {
+      $s1 = ADDsip $s1, 1, 2, 0, $s1, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s2, implicit $s2, implicit $sprf_true {
+      $s2 = ADDsip $s2, 1, 2, 0, $s2, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s3, implicit $s3, implicit $sprf_true {
+      $s3 = ADDsip $s3, 1, 2, 0, $s3, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s7, implicit $s32, implicit $s7, implicit $sprf_true {
+      $s7 = MOV_ld_ssp $s32, 2, 0, $s7, $sprf_true, 0
+      NOPs
+      NOPv
+      NOPst
+    }
+    LOOPEND %bb.2, %bb.1, implicit-def $s32
+
+  bb.2.exit:
+    liveins: $s7
+
+    HALTs implicit $s7
+...
+---
+name:            spu_slot_taken
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1, %bb.2
+    liveins: $s0, $s1, $s2, $s3, $s4, $s5, $s6, $s7
+
+    LOOPisi 0, $s0, 8, 2, %bb.2, implicit-def $s32
+
+  bb.1.loop:
+    successors: %bb.1, %bb.2
+    liveins: $s0, $s1, $s2, $s3, $s4, $s5, $s6, $s7, $s32
+
+    BUNDLE implicit-def $s1, implicit $s1, implicit $sprf_true {
+      $s1 = ADDsip $s1, 1, 2, 0, $s1, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s2, implicit $s2, implicit $sprf_true {
+      $s2 = ADDsip $s2, 1, 2, 0, $s2, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s3, implicit $s3, implicit $sprf_true {
+      $s3 = ADDsip $s3, 1, 2, 0, $s3, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s4, implicit $s4, implicit $sprf_true {
+      $s4 = ADDsip $s4, 1, 2, 0, $s4, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s5, implicit $s5, implicit $sprf_true {
+      $s5 = ADDsip $s5, 1, 2, 0, $s5, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s6, implicit $s6, implicit $sprf_true {
+      $s6 = ADDsip $s6, 1, 2, 0, $s6, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s1, implicit $s1, implicit $sprf_true {
+      $s1 = ADDsip $s1, 1, 2, 0, $s1, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s2, implicit $s2, implicit $sprf_true {
+      $s2 = ADDsip $s2, 1, 2, 0, $s2, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s3, implicit $s3, implicit $sprf_true {
+      $s3 = ADDsip $s3, 1, 2, 0, $s3, $sprf_true, 0
+      NOPld
+      NOPv
+      NOPst
+    }
+    BUNDLE implicit-def $s7, implicit-def $s4, implicit $s4, implicit $s32, implicit $s7, implicit $sprf_true {
+      $s7 = MOV_ld_ssp $s32, 2, 0, $s7, $sprf_true, 0
+      $s4 = ADDsip $s4, 1, 2, 0, $s4, $sprf_true, 0
+      NOPv
+      NOPst
+    }
+    LOOPEND %bb.2, %bb.1, implicit-def $s32
+
+  bb.2.exit:
+    liveins: $s7
+
+    HALTs implicit $s7
+...

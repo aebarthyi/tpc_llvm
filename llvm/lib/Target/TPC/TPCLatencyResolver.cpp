@@ -93,6 +93,7 @@ private:
   int  getBBCycles(MachineBasicBlock* MBB, MachineBasicBlock* Succ);
   void insertDebugNops(MachineBasicBlock& MBB, int numPreNops);
   void fixSmallLoops(MachineBasicBlock& MBB);
+  void moveCounterReadsToSPU(MachineBasicBlock &MBB);
   void reserveLoopDelaySlot(MachineBasicBlock &MBB);
   void fillLoopDelaySlot(MachineBasicBlock& MBB);
   void fillJmpDelaySlot(MachineBasicBlock& MBB);
@@ -311,6 +312,7 @@ bool TPCLatencyResolver::runOnMachineFunction(MachineFunction &Fn) {
     // cycles), so the usual resolution still runs on top of them.
     if (TPCNumDebugNops)
       insertDebugNops(MBB, TPCNumDebugNops);
+    moveCounterReadsToSPU(MBB);
     resolveBlockLatency(MBB);
     fixSmallLoops(MBB);
   }
@@ -352,6 +354,45 @@ bool TPCLatencyResolver::runOnMachineFunction(MachineFunction &Fn) {
   
   AddNopsForLastLayoutBlock();
   return true;
+}
+
+// TODO: When a loop instruction will implicit-def only one iterator
+// register, use Reg argument.
+static bool hasLoopIter(const MachineInstr &MI, const TPCSubtarget &ST) {
+  assert(!MI.isBundle());
+  return any_of(MI.operands(), [&](const MachineOperand &MO) {
+    return MO.isReg() && ST.isHWLoopReg(MO.getReg());
+  });
+}
+
+/// A MOV in the load slot may not read a loop counter in the last instructions
+/// of a LOOP (see getRequiredDistance), which costs up to 7 NOPs in every
+/// iteration; one in the SPU slot may. The scheduler picks a free slot without
+/// knowing how close the end is, so a MOV that is too close moves to the SPU
+/// slot here if that slot of its bundle is empty.
+void TPCLatencyResolver::moveCounterReadsToSPU(MachineBasicBlock &MBB) {
+  MachineBasicBlock::iterator End = MBB.getLastNonDebugInstr();
+  if (End == MBB.end() || End->getOpcode() != TPC::LOOPEND)
+    return;
+  const unsigned LastBundles = 7;
+  MachineBasicBlock::iterator I = End;
+  for (unsigned N = 0; N < LastBundles && I != MBB.begin(); ++N) {
+    --I;
+    if (!I->isBundle())
+      continue;
+    MachineInstr *Mov = nullptr, *Nop = nullptr;
+    for (auto MII = std::next(I->getIterator());
+         MII != MBB.instr_end() && MII->isInsideBundle(); ++MII) {
+      if (MII->getOpcode() == TPC::MOV_ld_ssp && hasLoopIter(*MII, *Subtarget))
+        Mov = &*MII;
+      else if (MII->getOpcode() == TPC::NOPs)
+        Nop = &*MII;
+    }
+    if (Mov && Nop) {
+      Mov->setDesc(TII->get(TPC::MOVssp));
+      Nop->setDesc(TII->get(TPC::NOPld));
+    }
+  }
 }
 
 static bool ignoreInstr(MachineInstr *MI) {
@@ -401,15 +442,6 @@ static bool HasLookup(const MachineInstr &MI) {
   }
 
   return false;
-}
-
-// TODO: When a loop instruction will implicit-def only one iterator
-// register, use Reg argument.
-static bool hasLoopIter(const MachineInstr &MI, const TPCSubtarget &ST) {
-  assert(!MI.isBundle());
-  return any_of(MI.operands(), [&](const MachineOperand &MO) {
-    return MO.isReg() && ST.isHWLoopReg(MO.getReg());
-  });
 }
 
 /*
