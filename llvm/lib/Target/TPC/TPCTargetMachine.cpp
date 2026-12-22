@@ -56,6 +56,7 @@ extern "C" void LLVMInitializeTPCTarget() {
   initializeTPCLinearNarrowingPass(Registry);
   initializeTPCSinkInvariantVectorsPass(Registry);
   initializeTPCLoopMaxTripCountPass(Registry);
+  initializeTPCExpandArbitraryFPPass(Registry);
   initializeTPCLatencyResolverPass(Registry); // for -run-pass=tpclatresolver
   initializeTPCReloadRenamePass(Registry);
 }
@@ -271,8 +272,8 @@ void TPCTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
         return false;
       });
   PB.registerPipelineParsingCallback(
-      [](StringRef Name, FunctionPassManager &FPM,
-         ArrayRef<PassBuilder::PipelineElement>) {
+      [this](StringRef Name, FunctionPassManager &FPM,
+             ArrayRef<PassBuilder::PipelineElement>) {
         if (Name == "copyelide") {
           FPM.addPass(TpcCopyElisionPass());
           return true;
@@ -299,6 +300,10 @@ void TPCTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
         }
         if (Name == "tpc-select-into-fop") {
           FPM.addPass(TPCSelectIntoFOpPass());
+          return true;
+        }
+        if (Name == "tpc-expand-arbitrary-fp") {
+          FPM.addPass(TPCExpandArbitraryFPPass(*this));
           return true;
         }
         if (Name == "tpcmemalign") {
@@ -344,6 +349,7 @@ void TPCTargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
           FPM.addPass(TpcCopyElisionPass());
         FPM.addPass(TPCMarkupDirectMMIOAccessPass());
         FPM.addPass(TPCMemoryAlignPass());
+        FPM.addPass(TPCExpandArbitraryFPPass(*this));
         // Before any pass can separate a carry read from its add.
         FPM.addPass(TPCCarryPairsPass());
         if (Level != OptimizationLevel::O0) {
@@ -439,6 +445,8 @@ TargetPassConfig *TPCTargetMachine::createPassConfig(PassManagerBase &PM) {
 }
 
 void TPCPassConfig::addIRPasses() {
+  // First: the IR may not have been through the optimization pipeline.
+  addPass(createTPCExpandArbitraryFP());
   addPass(createTPCIndexGen());
   // Before loop strength reduction rewrites the exit tests.
   if (getOptLevel() != CodeGenOptLevel::None)

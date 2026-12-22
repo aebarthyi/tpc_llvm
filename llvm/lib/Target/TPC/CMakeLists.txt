@@ -65,6 +65,7 @@ set(sources
   TPCCarryPairs.cpp
   TPCModuloScheduling.cpp
   TPCLoopMaxTripCount.cpp
+  TPCExpandArbitraryFP.cpp
   TPCOptimizeHWLoopsGuards.cpp
   TPCSelectorPreshaper.cpp
   TPCSplitI64.cpp

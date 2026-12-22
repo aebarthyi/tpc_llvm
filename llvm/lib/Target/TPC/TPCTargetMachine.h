@@ -63,6 +63,19 @@ public:
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &AM);
 };
 
+/// Pass "tpc-expand-arbitrary-fp": conversions between floats and the MX
+/// formats, which are only stored (see TPCExpandArbitraryFP.cpp).
+class TPCExpandArbitraryFPPass
+    : public PassInfoMixin<TPCExpandArbitraryFPPass> {
+  const TargetMachine &TM;
+
+public:
+  explicit TPCExpandArbitraryFPPass(const TargetMachine &TM) : TM(TM) {}
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &AM);
+  // Instruction selection cannot select what it expands.
+  static bool isRequired() { return true; }
+};
+
 /// Pass "tpcmemalign": vector loads and stores in private and vector local
 /// memory get their type's alignment (see TPCMemoryAlign.cpp).
 class TPCMemoryAlignPass : public PassInfoMixin<TPCMemoryAlignPass> {
@@ -100,6 +113,8 @@ FunctionPass *createTPCIndexGen();
 void initializeTPCIndexGenPass(PassRegistry &);
 FunctionPass *createTPCLoopMaxTripCount();
 void initializeTPCLoopMaxTripCountPass(PassRegistry &);
+FunctionPass *createTPCExpandArbitraryFP();
+void initializeTPCExpandArbitraryFPPass(PassRegistry &);
 
 /// Keeps vectors stored to VLM at constant addresses in registers
 /// (TPCLocalMemoryForwarding.cpp).

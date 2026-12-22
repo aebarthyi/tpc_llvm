@@ -39,7 +39,9 @@ at these extension points:
    * - ``PipelineStartEP``
      - all
      - ``TPCModuleLegalizerPass`` and ``TpcCopyElisionPass`` (unless compiling
-       for a library), ``TPCMarkupDirectMMIOAccessPass``, ``LinkTPCHeadersPass``
+       for a library), ``TPCMarkupDirectMMIOAccessPass``,
+       ``TPCMemoryAlignPass``, ``TPCExpandArbitraryFPPass``,
+       ``LinkTPCHeadersPass``
    * - ``PipelineStartEP``
      - O1+
      - ``SimplifyCFGPass``, ``TPCTransformIntrinPass``, ``SROA``,
@@ -266,6 +268,51 @@ legacy pass calls ``skipFunction``.
 
 * The new PM class name follows the ``<Legacy>Pass`` rule, hence the doubled
   ``PassPass``.
+
+TPCExpandArbitraryFPPass
+========================
+
+:Source: ``llvm/lib/Target/TPC/TPCExpandArbitraryFP.cpp``
+:Kind: function pass
+:New PM: ``TPCExpandArbitraryFPPass`` (``tpc-expand-arbitrary-fp``)
+
+**Purpose.** Expands LLVM's conversions of the MX formats, so any front end can
+use them. gaudi2 computes in its own 8-bit float only, ``f8_143``. The element
+and scale formats of the OCP microscaling (MX) specification and of NVFP4 are
+stored as integers and converted. LLVM's intrinsics for that name the format in
+a string::
+
+  %f = call <256 x float> @llvm.convert.from.arbitrary.fp.v256f32.v256i8(
+           <256 x i8> %codes, metadata !"Float8E4M3FN")
+  %c = call <256 x i8> @llvm.convert.to.arbitrary.fp.v256i8.v256f32(
+           <256 x float> %x, metadata !"Float8E4M3FN",
+           metadata !"round.tonearest", i1 true)
+
+**How it works.** The pass handles
+
+* ``Float4E2M1FN`` and ``Float8E4M3FN`` in both directions, and
+  ``Float8E8M0FNU`` decoding only: which power of two a scale rounds to is a
+  choice of the quantization scheme;
+* ``float`` and ``bfloat``, as scalars and vectors;
+* conversions to a format that round to nearest even and saturate.
+
+Anything else is an error that names the conversion and the reason. NaN converts
+to 0x7f in ``Float8E4M3FN`` and to a zero of its sign in ``Float4E2M1FN``, which
+has no NaN; a NaN code gives 0x7fffffff in ``float`` and 0x7fff in ``bfloat``.
+
+**Layout.** A vector of ``i4`` is either one code to a byte, made by a ``trunc``
+of bytes or used by a ``zext`` to them, or packed, with element 2i in the low
+half of byte i, when it comes from or goes to a ``bitcast``, a load or a store.
+
+**Maintainer notes.** Vector conversions are the instruction sequences of the
+header library (``clang/lib/Headers/tpclib/library/tpc-mx.c``), where they are
+explained. The two have to change together. clang makes the intrinsics from
+casts of its MX types (``__e4m3fn`` and the others of
+``clang/include/clang/Basic/TPCTypes.def``), which convert one value;
+``tpc-mx.h`` has the vector functions.
+
+**Placement.** The pass runs at the start of the optimization pipeline at every
+level, and again first in code generation, for IR that ``llc`` gets directly.
 
 TPCTransformIntrin
 ==================
