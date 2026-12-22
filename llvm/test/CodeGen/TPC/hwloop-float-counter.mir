@@ -1,0 +1,49 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpc-hardware-loops -verify-machineinstrs %s -o - | FileCheck %s
+
+# for (float x = 0; x < lim; x += 0.5f): a LOOP counts in integers.
+# CHECK-LABEL: name: float_counter
+# CHECK-NOT:   LOOP
+# CHECK:       JMPR %bb.2
+
+--- |
+  define void @float_counter() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+...
+---
+name:            float_counter
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 0, 0, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %2, %bb.1, %6, %bb.2
+    %4:srf = PHI %0, %bb.1, %7, %bb.2
+    %7:srf = XORssp %4, %3, 2, 0, undef %7, $sprf_true, 0
+    %6:srf = ADDsip %3, 1056964608, 0, 0, undef %6, $sprf_true, 0
+    %8:sprf = CMP_LESSssp %6, %1, 0, 0, undef %8, $sprf_true, 0
+    JMPR %bb.2, %8, 0
+
+  bb.3.exit:
+    $s0 = COPY %7
+    HALTs implicit $s0
+...

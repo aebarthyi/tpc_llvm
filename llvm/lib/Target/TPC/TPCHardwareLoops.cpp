@@ -439,6 +439,13 @@ static bool isIncrement(const unsigned Opcode) {
   return Opcode == TPC::ADDssp || Opcode == TPC::ADDsip;
 }
 
+// Whether MI, a compare, ADD or SUB, works on 32-bit integers, as a LOOP does.
+static bool isInt32Op(const MachineInstr &MI) {
+  const MachineOperand &Type = MI.getOperand(3);
+  return Type.isImm() && (Type.getImm() == TPCII::OpType::INT32 ||
+                          Type.getImm() == TPCII::OpType::UINT32);
+}
+
 // If Reg is Phi plus a constant, through a chain of ADDsip in loop L, return
 // the constant.
 static std::optional<int64_t> offsetFromPhi(Register Reg, const MachineInstr &Phi,
@@ -590,6 +597,13 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     return std::nullopt;
   }
   assert(L->contains(Condition) && "Condition for backedge is not in the loop");
+
+  // A LOOP counts in 32-bit integers.
+  if (!isInt32Op(*Condition)) {
+    LLVM_DEBUG(dbgs() << "Failed to make hw loop: the compare is not of 32-bit "
+                         "integers\n");
+    return std::nullopt;
+  }
 
   LLVM_DEBUG(dbgs() << "Found condition:\n");
   LLVM_DEBUG(Condition->dump());
@@ -815,6 +829,12 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   //       This is not necessary true.
   const MachineOperand &Step = StepInstr->getOperand(2);
   LLVM_DEBUG(dbgs() << "Step: "; Step.dump(););
+
+  if (!isInt32Op(*StepInstr)) {
+    LLVM_DEBUG(dbgs() << "Failed to make hw loop: the counter is not a 32-bit "
+                         "integer\n");
+    return std::nullopt;
+  }
 
   // Skip loop if step is defined inside the loop
   if (Step.isReg() && L->contains(MRI->getVRegDef(Step.getReg()))) {
@@ -1264,6 +1284,10 @@ bool TPCHardwareLoops::runOnMachineFunction(MachineFunction &MF) {
   LLVM_DEBUG(MF.dump());
   bool Changed = false;
   ExitBlockAdded = false;
+  // Keyed by loop: another function's loop can have had the same address.
+  LoopOrder.clear();
+  RegToLoop.clear();
+  RemoveList.clear();
 
   MLI = &getAnalysis<MachineLoopInfoWrapperPass>().getLI();
   MRI = &MF.getRegInfo();
