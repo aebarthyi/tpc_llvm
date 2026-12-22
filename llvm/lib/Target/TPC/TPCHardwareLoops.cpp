@@ -335,6 +335,8 @@ public:
 
 private:
   bool checkLayout(MachineLoop *L);
+  bool isEntryTested(const MachineLoop &L, const MachineOperand &Start,
+                     const MachineOperand &Boundary, TPCII::CmpMode Mode) const;
   bool addFallThroughExit(MachineLoop *L);
   TPCII::CmpMode  getCmpMode(unsigned Opcode) const;
   TPCII::CmpMode  invertCond(TPCII::CmpMode mode) const;
@@ -356,6 +358,12 @@ INITIALIZE_PASS_END(TPCHardwareLoops, PassName,
 
 FunctionPass *llvm::createTPCHardwareLoops() {
   return new TPCHardwareLoops();
+}
+
+// A loop that stays a loop of jumps says why under -debug-only=hwloops.
+static std::nullopt_t refuse(const char *Why) {
+  LLVM_DEBUG(dbgs() << "Failed to make hw loop: " << Why << "\n");
+  return std::nullopt;
 }
 
 bool TPCHardwareLoops::checkLayout(MachineLoop *L) {
@@ -388,17 +396,22 @@ bool TPCHardwareLoops::checkLayout(MachineLoop *L) {
 
   // The loop exit should be layouted just after the loop
   if (!Latch->isLayoutSuccessor(Exit)) {
+    refuse("the exit does not follow the latch");
     return false;
   }
 
   if (!L->isLoopExiting(Latch)) {
+    refuse("the latch does not leave the loop");
     return false;
   }
 
   int OnlyOneExit = 0;
   for (auto B : L->getBlocks()) {
     if (L->isLoopExiting(B)) OnlyOneExit++;
-    if (OnlyOneExit > 1) return false;
+    if (OnlyOneExit > 1) {
+      refuse("several blocks leave the loop");
+      return false;
+    }
   }
 
   return true;
@@ -446,6 +459,24 @@ static bool isInt32Op(const MachineInstr &MI) {
                           Type.getImm() == TPCII::OpType::UINT32);
 }
 
+// The instruction that computes Reg, through copies: the pipeliner copies a
+// counter whose old value is still read after its ADD.
+static MachineInstr *defThroughCopies(Register Reg,
+                                      const MachineRegisterInfo &MRI) {
+  MachineInstr *Def = MRI.getVRegDef(Reg);
+  while (Def && Def->isFullCopy() && Def->getOperand(1).getReg().isVirtual())
+    Def = MRI.getVRegDef(Def->getOperand(1).getReg());
+  return Def;
+}
+
+// Whether MI adds a constant to a register: an ADD, or an OR of bits that are
+// zero in the register.
+static bool addsImmediate(const MachineInstr &MI) {
+  return MI.getOpcode() == TPC::ADDsip ||
+         (MI.getOpcode() == TPC::ORsip &&
+          MI.getFlag(MachineInstr::MIFlag::Disjoint));
+}
+
 // If Reg is Phi plus a constant, through a chain of ADDsip in loop L, return
 // the constant.
 static std::optional<int64_t> offsetFromPhi(Register Reg, const MachineInstr &Phi,
@@ -453,12 +484,12 @@ static std::optional<int64_t> offsetFromPhi(Register Reg, const MachineInstr &Ph
                                             const MachineRegisterInfo &MRI) {
   int64_t Offset = 0;
   while (Reg.isVirtual()) {
-    const MachineInstr *Def = MRI.getVRegDef(Reg);
+    const MachineInstr *Def = defThroughCopies(Reg, MRI);
     if (!Def || !L.contains(Def))
       return std::nullopt;
     if (Def == &Phi)
       return Offset;
-    if (Def->getOpcode() != TPC::ADDsip || !Def->getOperand(1).isReg() ||
+    if (!addsImmediate(*Def) || !Def->getOperand(1).isReg() ||
         !Def->getOperand(2).isImm())
       return std::nullopt;
     Offset += Def->getOperand(2).getImm();
@@ -535,27 +566,83 @@ bool TPCHardwareLoops::addFallThroughExit(MachineLoop *L) {
   return true;
 }
 
+/// Whether the compare \p Cmp has a predicate.
+static bool hasOwnPredicate(const MachineInstr &Cmp) {
+  // Operands: def, src1, src2, type, switches, income, predicate, polarity.
+  return Cmp.getNumExplicitOperands() == 8 && Cmp.getOperand(6).isReg() &&
+         Cmp.getOperand(6).getReg() != TPC::SPRF_TRUE;
+}
+
+// Whether every way into L passed a test that 'Start Mode Boundary' holds, so
+// that the check a LOOP makes before the first iteration cannot skip a loop
+// that tests only at its end.
+bool TPCHardwareLoops::isEntryTested(const MachineLoop &L,
+                                     const MachineOperand &Start,
+                                     const MachineOperand &Boundary,
+                                     TPCII::CmpMode Mode) const {
+  auto same = [](const MachineOperand &A, const MachineOperand &B) {
+    if (A.isImm() && B.isImm())
+      return A.getImm() == B.getImm();
+    return A.isReg() && B.isReg() && A.getReg() == B.getReg();
+  };
+  const MachineBasicBlock *To = L.getHeader();
+  const MachineBasicBlock *From = L.getLoopPredecessor();
+  for (unsigned Depth = 0; From && Depth < 4; ++Depth) {
+    const MachineInstr *Jump = nullptr;
+    unsigned Jumps = 0;
+    for (const MachineInstr &MI : From->terminators())
+      if (MI.getOpcode() == TPC::JMPR) {
+        Jump = &MI;
+        ++Jumps;
+      }
+    if (Jumps == 1 && From->succ_size() == 2 && Jump->getOperand(0).isMBB()) {
+      // Whether the predicate holds on the way to To.
+      const bool Holds = (Jump->getOperand(0).getMBB() == To) ==
+                         (Jump->getOperand(2).getImm() == 0);
+      const MachineInstr *Cmp =
+          defThroughCopies(Jump->getOperand(1).getReg(), *MRI);
+      TPCII::CmpMode Tested =
+          Cmp ? getCmpMode(Cmp->getOpcode()) : TPCII::LoopErr;
+      if (Tested != TPCII::LoopErr && !hasOwnPredicate(*Cmp) &&
+          Cmp->getOperand(3).getImm() == TPCII::OpType::INT32) {
+        if (!Holds)
+          Tested = invertCond(Tested);
+        const MachineOperand &A = Cmp->getOperand(1), &B = Cmp->getOperand(2);
+        if (same(A, Start) && same(B, Boundary) && Tested == Mode)
+          return true;
+        if (same(B, Start) && same(A, Boundary) && swapCond(Tested) == Mode)
+          return true;
+      }
+    }
+    To = From;
+    From = From->pred_size() == 1 ? *From->pred_begin() : nullptr;
+  }
+  return false;
+}
+
 std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   MachineBasicBlock *Header = L->getHeader();
   MachineBasicBlock *Latch = L->getLoopLatch();
   MachineBasicBlock *ExitingBlock = L->findLoopControlBlock();
   MachineBasicBlock* ExitBlock = L->getExitBlock();
 
-  LLVM_DEBUG(dbgs() << "Calculate loop\n");
+  LLVM_DEBUG(dbgs() << "Calculate loop at " << printMBBReference(*Header)
+                    << ", depth " << L->getLoopDepth()
+                    << (L->isInnermost() ? ", innermost\n" : "\n"));
 
   if (!Header)
     return std::nullopt;
 
   // Loops with several backedges can't be converted
   if (!Latch)
-    return std::nullopt;
+    return refuse("several backedges");
 
   // Don't generate hw loop if the loop has more than one exit.
   if (!ExitingBlock)
-    return std::nullopt;
+    return refuse("no single block controls the loop");
 
   if (!ExitBlock)
-    return std::nullopt;
+    return refuse("several exit blocks");
 
   if (!checkLayout(L))
     return std::nullopt;
@@ -580,7 +667,7 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
 
   // If there's no conditional jump inside the loop, it's a precondition loop
   if (!Pred)
-    return std::nullopt;
+    return refuse("no conditional jump in the latch");
 
   MachineInstr* Condition = MRI->getVRegDef(Pred->getReg());
   assert(Condition && "Multidef of a predicate in SSA form");
@@ -590,20 +677,17 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
 
   if (getCmpMode(Condition->getOpcode()) == TPCII::LoopErr) {
     // Skip loop if predicate is calculated as AND of several conditions
-    return std::nullopt;
+    return refuse("the condition is not one compare");
   }
 
   if (!L->contains(Condition)) {
-    return std::nullopt;
+    return refuse("the condition is computed outside the loop");
   }
   assert(L->contains(Condition) && "Condition for backedge is not in the loop");
 
   // A LOOP counts in 32-bit integers.
-  if (!isInt32Op(*Condition)) {
-    LLVM_DEBUG(dbgs() << "Failed to make hw loop: the compare is not of 32-bit "
-                         "integers\n");
-    return std::nullopt;
-  }
+  if (!isInt32Op(*Condition))
+    return refuse("the compare is not of 32-bit integers");
 
   LLVM_DEBUG(dbgs() << "Found condition:\n");
   LLVM_DEBUG(Condition->dump());
@@ -625,23 +709,23 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   } else if (Op1.isReg() && Op2.isReg()) {
     // Shared iterator between loops
     if (!MRI->getVRegDef(Op1.getReg()) || ! MRI->getVRegDef(Op2.getReg())) {
-      return std::nullopt;
+      return refuse("a compared register has no single definition");
     }
     if (!L->contains(MRI->getVRegDef(Op1.getReg()))) {
       if (!L->contains(MRI->getVRegDef(Op2.getReg()))) {
-        return std::nullopt;
+        return refuse("the compare reads nothing of the loop");
       }
       Iterator = &Op2;
       Boundary = &Op1;
       NeedSwapCondition = true;
     } else if (!L->contains(MRI->getVRegDef(Op2.getReg()))) {
       if (!L->contains(MRI->getVRegDef(Op1.getReg()))) {
-        return std::nullopt;
+        return refuse("the compare reads nothing of the loop");
       }
       Iterator = &Op1;
       Boundary = &Op2;
     } else {
-      return std::nullopt;
+      return refuse("both compared values are computed in the loop");
     }
 
     MachineInstr* BoundaryDef = MRI->getVRegDef(Boundary->getReg());
@@ -649,7 +733,7 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
       // TODO: If at this point loop invariants are not moved out of the loop
       // we should check wether boundary def is a real invariant and move it
       // ourselfs. If it's not possible, the loop can't be converted.
-      return std::nullopt;
+      return refuse("the boundary is computed in the loop");
     }
   }
 
@@ -665,10 +749,46 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   // For supported loop patterns CmpUseDef is:
   //   either: <next_it> = ADD ... (PostIncrement)
   //   either: <curr_it> = PHI ... (PreIncrement)
-  MachineInstr* const CmpUseDef = MRI->getVRegDef(Iterator->getReg());
+  Register IterReg = Iterator->getReg();
+  MachineInstr *CmpUseDef = defThroughCopies(IterReg, *MRI);
+  if (!CmpUseDef || !L->contains(CmpUseDef))
+    return refuse("the compared value is a copy of one from outside the loop");
   LLVM_DEBUG(dbgs() << "Iterator def used in CMP: ");
   LLVM_DEBUG(CmpUseDef->dump());
-  assert(L->contains(CmpUseDef) && "Iterator increment is not in the loop");
+
+  // Whether the header's phi of the loop takes MI's result for the next
+  // iteration.
+  auto isNextValue = [&](const MachineInstr *MI, const MachineInstr &Phi) {
+    return llvm::any_of(Phi.uses(), [&](const MachineOperand &MO) {
+      return MO.isReg() && MO.getReg().isVirtual() &&
+             defThroughCopies(MO.getReg(), *MRI) == MI;
+    });
+  };
+
+  // LSR folds the exit test of a loop whose trip count is N - X into another
+  // counter of the loop as
+  //   %next = ADD %i, 1;  %t = ADD %inv, %next;  CMP_EQ %t, 0
+  // with %inv = X - N from before the loop. As with a constant (BoundaryShift
+  // below), an (in)equality of %next + %inv is one of %next with the boundary
+  // less %inv.
+  const TPCII::CmpMode CondMode = getCmpMode(Condition->getOpcode());
+  const bool Equality = CondMode == TPCII::LoopEQ || CondMode == TPCII::LoopNE;
+  Register BoundaryLess;
+  if (Equality && CmpUseDef->getOpcode() == TPC::ADDssp &&
+      isInt32Op(*CmpUseDef) && CmpUseDef->getOperand(4).getImm() == 0 &&
+      !TII->isPredicated(*CmpUseDef)) {
+    Register In = CmpUseDef->getOperand(1).getReg();
+    Register Out = CmpUseDef->getOperand(2).getReg();
+    if (!L->contains(MRI->getVRegDef(In)))
+      std::swap(In, Out);
+    MachineInstr *InDef = defThroughCopies(In, *MRI);
+    if (InDef && L->contains(InDef) && !L->contains(MRI->getVRegDef(Out)) &&
+        !(InDef->isPHI() && isNextValue(CmpUseDef, *InDef))) {
+      BoundaryLess = Out;
+      IterReg = In;
+      CmpUseDef = InDef;
+    }
+  }
 
   // Locate machine instructions and operands responsible for iteration
   MachineInstr *StepInstr = nullptr;  // ADD instruction for loop step
@@ -678,7 +798,10 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   std::optional<int64_t> BoundaryShift;
   MachineInstr *Phi = nullptr;
   HWLoopPattern Pattern;
-  if (isIncrement(CmpUseDef->getOpcode())) {
+  // while (r >= d) r -= d; counts by -d.
+  const bool CountsDown = CmpUseDef->getOpcode() == TPC::SUBssp;
+  if (isIncrement(CmpUseDef->getOpcode()) || addsImmediate(*CmpUseDef) ||
+      CountsDown) {
     // Likely a PostIncrement pattern
     Pattern = HWLoopPattern::PostIncrement;
     LLVM_DEBUG(dbgs() << "Process PostIncrement pattern\n");
@@ -690,7 +813,7 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     //       the first one. This is not necessary true.
     const MachineOperand& PhiOp = StepInstr->getOperand(1);
     assert(PhiOp.isReg() && "Iterator can't be a constant");
-    Phi = MRI->getVRegDef(PhiOp.getReg());
+    Phi = defThroughCopies(PhiOp.getReg(), *MRI);
     LLVM_DEBUG(dbgs() << "Step instruction operand def: "; Phi->dump());
 
     // Try to recognize chain of ADD instructions with imm step:
@@ -701,21 +824,21 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     //   %n = ADD %n-1, c_n-1
     if (!Phi->isPHI()) {
       if (!StepInstr->getOperand(2).isImm())
-        return std::nullopt;
+        return refuse("a chain of adds with a register step");
 
       while(!Phi->isPHI()) {
-        if (!TPCII::isAdd(Phi->getDesc())) {
-          return std::nullopt;
+        if (!TPCII::isAdd(Phi->getDesc()) && !addsImmediate(*Phi)) {
+          return refuse("the counter is not a chain of adds from a phi");
         }
 
         if (Phi->getOperand(2).isImm()) {
           StepImmInc += Phi->getOperand(2).getImm();
-          Phi = MRI->getVRegDef(Phi->getOperand(1).getReg());
+          Phi = defThroughCopies(Phi->getOperand(1).getReg(), *MRI);
         } else if (Phi->getOperand(1).isImm()) {
           StepImmInc += Phi->getOperand(1).getImm();
-          Phi = MRI->getVRegDef(Phi->getOperand(2).getReg());
+          Phi = defThroughCopies(Phi->getOperand(2).getReg(), *MRI);
         } else {
-          return std::nullopt;
+          return refuse("a chain of adds with a register step");
         }
       }
     }
@@ -732,10 +855,7 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     // with initial increment value through a phi node.
     // TODO: it still may be possible to form hw loop, just more clever
     //       analysis is required
-    const bool IVinPhi = llvm::any_of(Phi->uses(), [=](MachineOperand &MUse) {
-                           return MUse.isIdenticalTo(*Iterator);
-                         });
-    if (!IVinPhi) {
+    if (!isNextValue(CmpUseDef, *Phi)) {
       // LSR folds a counter that only counts (the run-time unroller's niter)
       // into another induction variable of the loop, and then compares an
       // earlier value of that variable than the one the phi gets back:
@@ -747,17 +867,15 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
       // wrap; a relational compare (the unrolled `i + 192 < 20416` of a loop
       // stepping by 256) is moved only with a constant boundary that stays
       // between 0 and INT32_MAX, where signed and unsigned agree.
-      const TPCII::CmpMode Mode = getCmpMode(Condition->getOpcode());
-      const bool Equality = Mode == TPCII::LoopEQ || Mode == TPCII::LoopNE;
       const std::optional<LoopEIPhiInputs> In = GetLoopEIPhiInputs(*Phi, *L);
       std::optional<int64_t> K, S;
       MachineInstr *NextDef = nullptr;
       if ((Equality || Boundary->isImm()) && In &&
           In->Internal.MBBOp->getMBB() == Latch &&
           In->Internal.ValOp->isReg()) {
-        K = offsetFromPhi(Iterator->getReg(), *Phi, *L, *MRI);
+        K = offsetFromPhi(IterReg, *Phi, *L, *MRI);
         S = offsetFromPhi(In->Internal.ValOp->getReg(), *Phi, *L, *MRI);
-        NextDef = MRI->getVRegDef(In->Internal.ValOp->getReg());
+        NextDef = defThroughCopies(In->Internal.ValOp->getReg(), *MRI);
       }
       auto BoundaryFits = [&](int64_t Shift) {
         if (!Boundary->isImm())
@@ -811,14 +929,26 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     // <next_it> operand must be a register, otherwise hwloop optimization
     // is not applicable. Is it possible to be non-register at all?
     if (!NextItOp.isReg())
-      return std::nullopt;
+      return refuse("the next value is not a register");
 
-    StepInstr = MRI->getVRegDef(NextItOp.getReg());
+    StepInstr = defThroughCopies(NextItOp.getReg(), *MRI);
     LLVM_DEBUG(dbgs() << "StepInstr: "; StepInstr->dump());
 
     if (!L->contains(StepInstr) || !isIncrement(StepInstr->getOpcode())) {
       LLVM_DEBUG(dbgs() << "Failed to make hw loop: unsupported step instr\n");
       return std::nullopt;
+    }
+
+    // An (in)equality of the phi with a register is one of the next value with
+    // the register plus the step, whether or not the values wrap.
+    if (Equality && (BoundaryLess || !Boundary->isImm())) {
+      const std::optional<int64_t> S =
+          offsetFromPhi(NextItOp.getReg(), *Phi, *L, *MRI);
+      if (!S || *S == 0)
+        return refuse("the step is not a constant");
+      StepImmInc = *S - StepInstr->getOperand(2).getImm();
+      BoundaryShift = *S;
+      Pattern = HWLoopPattern::PostIncrement;
     }
   } else {
     LLVM_DEBUG(dbgs() << "Failed to make hw loop: unrecognized loop pattern\n");
@@ -830,11 +960,8 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   const MachineOperand &Step = StepInstr->getOperand(2);
   LLVM_DEBUG(dbgs() << "Step: "; Step.dump(););
 
-  if (!isInt32Op(*StepInstr)) {
-    LLVM_DEBUG(dbgs() << "Failed to make hw loop: the counter is not a 32-bit "
-                         "integer\n");
-    return std::nullopt;
-  }
+  if (StepInstr->getOpcode() != TPC::ORsip && !isInt32Op(*StepInstr))
+    return refuse("the counter is not a 32-bit integer");
 
   // Skip loop if step is defined inside the loop
   if (Step.isReg() && L->contains(MRI->getVRegDef(Step.getReg()))) {
@@ -940,6 +1067,19 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
   else
     Lv.Start.Reg = Start.getReg();
 
+  // A LOOP compares before the first iteration too, and do { r -= d; } while
+  // (r >= d) runs once also when r < d. So the same compare has to stand before
+  // the loop.
+  if (CountsDown) {
+    if (Lv.Mode != TPCII::LoopGE && Lv.Mode != TPCII::LoopGT)
+      return refuse("it subtracts and does not end below its boundary");
+    if (Condition->getOperand(3).getImm() != TPCII::OpType::INT32 ||
+        StepInstr->getOperand(4).getImm() != 0 || TII->isPredicated(*StepInstr))
+      return refuse("it subtracts something else than plain integers");
+    if (!isEntryTested(*L, *PhiInputs->External.ValOp, *Boundary, Lv.Mode))
+      return refuse("it subtracts and may have to run once regardless");
+  }
+
   // Try to get rid of != condition, it's to specific and prevents futher optimizations
   if (Lv.Mode == TPCII::LoopNE) {
     if (Lv.StepSel) {
@@ -976,24 +1116,51 @@ std::optional<LoopVars> TPCHardwareLoops::calculateLoop(MachineLoop *L) {
     Lv.Boundary.ImmVal = FixedBoundaryImmVal;
   }
 
-  // A boundary register moves by an ADD after its definition, which is
-  // outside the loop and so before it.
-  if (BoundaryShift && *BoundaryShift && !Lv.BoundarySel) {
-    MachineInstr *Def = MRI->getVRegDef(Lv.Boundary.Reg);
+  // A boundary register moves by an instruction after the definitions it reads,
+  // which are outside the loop and so before it.
+  auto insertAfter = [&](MachineInstr *Def, unsigned Opc, Register Src1,
+                         const MachineOperand &Src2, unsigned Switches) {
     MachineBasicBlock &MBB = *Def->getParent();
     MachineBasicBlock::iterator Pos =
         Def->isPHI() ? MBB.getFirstNonPHI() : std::next(Def->getIterator());
-    Register Shifted = MRI->createVirtualRegister(&TPC::SRFRegClass);
-    BuildMI(MBB, Pos, DebugLoc(), TII->get(TPC::ADDsip), Shifted)
-        .addReg(Lv.Boundary.Reg)
-        .addImm(*BoundaryShift)
+    Register Res = MRI->createVirtualRegister(&TPC::SRFRegClass);
+    BuildMI(MBB, Pos, DebugLoc(), TII->get(Opc), Res)
+        .addReg(Src1)
+        .add(Src2)
         .addImm(TPCII::OpType::INT32)
-        .addImm(0)
-        .addReg(Shifted, RegState::Undef)
+        .addImm(Switches)
+        .addReg(Res, RegState::Undef)
         .addReg(TPC::SPRF_TRUE)
         .addImm(0);
-    Lv.Boundary.Reg = Shifted;
+    return Res;
+  };
+  if (CountsDown)
+    Lv.Step.Reg =
+        insertAfter(MRI->getVRegDef(Lv.Step.Reg), TPC::SUBsip, Lv.Step.Reg,
+                    MachineOperand::CreateImm(0), TPCII::SW_NEG);
+  if (BoundaryLess) {
+    MachineInstr *Def = MRI->getVRegDef(BoundaryLess);
+    if (Lv.BoundarySel) {
+      Lv.Boundary.Reg = insertAfter(
+          Def, TPC::SUBsip, BoundaryLess,
+          MachineOperand::CreateImm(SignExtend64<32>(Lv.Boundary.ImmVal)),
+          TPCII::SW_NEG);
+      Lv.BoundarySel = false;
+      BoundaryShift.reset();
+    } else {
+      // Both definitions dominate the loop, so one dominates the other.
+      MachineInstr *Other = MRI->getVRegDef(Lv.Boundary.Reg);
+      if (MDT->dominates(Def, Other))
+        Def = Other;
+      Lv.Boundary.Reg = insertAfter(
+          Def, TPC::SUBssp, Lv.Boundary.Reg,
+          MachineOperand::CreateReg(BoundaryLess, /*isDef=*/false), 0);
+    }
   }
+  if (BoundaryShift && *BoundaryShift && !Lv.BoundarySel)
+    Lv.Boundary.Reg = insertAfter(MRI->getVRegDef(Lv.Boundary.Reg), TPC::ADDsip,
+                                  Lv.Boundary.Reg,
+                                  MachineOperand::CreateImm(*BoundaryShift), 0);
 
   LLVM_DEBUG(dbgs() << "Return LV\n");
 
@@ -1453,11 +1620,15 @@ bool TPCHardwareLoops::convertToHardwareLoop(MachineLoop *L,
   Layer = MaxLayer;
 
   // Only 4 innermost loops can be transformed.
-  if (Layer >= 4)
+  if (Layer >= 4) {
+    refuse("four hardware loops inside it already");
     return Changed;
+  }
 
-  if (!isHWLoopTransformationAllowed(*L, *MLI, *TST))
+  if (!isHWLoopTransformationAllowed(*L, *MLI, *TST)) {
+    refuse("too many instructions");
     return Changed;
+  }
 
   ExitBlockAdded |= addFallThroughExit(L);
   std::optional<LoopVars> Lv = calculateLoop(L);
@@ -1697,13 +1868,6 @@ static void squashFullCopies(MachineBasicBlock &MBB,
       MIs[I]->removeFromParent();
     }
   }
-}
-
-/// Whether the compare \p Cmp has a predicate.
-static bool hasOwnPredicate(const MachineInstr &Cmp) {
-  // Operands: def, src1, src2, type, switches, income, predicate, polarity.
-  return Cmp.getNumExplicitOperands() == 8 && Cmp.getOperand(6).isReg() &&
-         Cmp.getOperand(6).getReg() != TPC::SPRF_TRUE;
 }
 
 /// Whether the result of \p Cmp, a compare with a predicate, is false where

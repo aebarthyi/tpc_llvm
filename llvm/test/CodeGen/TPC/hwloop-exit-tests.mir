@@ -1,0 +1,303 @@
+# RUN: llc -mtriple=tpc -mcpu=gaudi2 -run-pass=tpc-hardware-loops -verify-machineinstrs %s -o - | FileCheck %s
+
+# Loops whose exit test is not a plain compare of the counter's next value with
+# a value from before the loop, which TPCHardwareLoops turns into LOOPs, and
+# one it must leave alone.
+
+# while (r >= d) { r -= d; q++; }: the counter goes down by a register. The
+# jump in bb.0 tests r >= d, so the LOOP's own first check cannot skip an
+# iteration, and it counts by -d.
+# CHECK-LABEL: name: count_down
+# CHECK:       [[STEP:%[0-9]+]]:srf = SUBsip %1, 0, 2, 2, undef [[STEP]]
+# CHECK:       LOOPsss{{p?}} %0, %1, [[STEP]], 1, %bb.3
+# CHECK:       LOOPEND
+
+# do { r -= d; q++; } while (r >= d): runs once also when r < d, which a LOOP
+# would not.
+# CHECK-LABEL: name: count_down_untested
+# CHECK-NOT:   LOOP
+# CHECK:       JMPR %bb.2
+
+# LSR compares %next + %inv with 0: the LOOP ends at 0 - %inv.
+# CHECK-LABEL: name: invariant_in_compare
+# CHECK:       [[END:%[0-9]+]]:srf = SUBsip %1, 0, 2, 2, undef [[END]]
+# CHECK:       LOOPisi{{p?}} 1, [[END]], 1, 2, %bb.3
+# CHECK:       LOOPEND
+
+# The pipeliner copies the counter before its ADD when the old value is read
+# later.
+# CHECK-LABEL: name: copied_counter
+# CHECK:       LOOPisi{{p?}} 0, %1, 8, 2, %bb.3
+# CHECK:       = COPY $s32
+# CHECK:       LOOPEND
+
+# (i | 3) < 100 with a step of 4: the bits do not overlap, so it is i + 3, and
+# the boundary moves by 4 - 3.
+# CHECK-LABEL: name: disjoint_or
+# CHECK:       LOOPiii{{p?}} 0, 101, 4, 2, %bb.3
+# CHECK:       LOOPEND
+
+# The compare reads the counter before its ADD: the LOOP, which compares after
+# it, ends one step later.
+# CHECK-LABEL: name: old_value_in_compare
+# CHECK:       [[END:%[0-9]+]]:srf = ADDsip %1, 1, 2, 0, undef [[END]]
+# CHECK:       LOOPisi{{p?}} 0, [[END]], 1, 2, %bb.3
+# CHECK:       LOOPEND
+
+--- |
+  define void @count_down() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+  define void @count_down_untested() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+  define void @invariant_in_compare() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+  define void @copied_counter() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+  define void @disjoint_or() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+  define void @old_value_in_compare() {
+  entry:
+    br label %ph
+  ph:
+    br label %loop
+  loop:
+    br i1 undef, label %loop, label %exit
+  exit:
+    ret void
+  }
+...
+---
+name:            count_down
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1, %bb.3
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+    %90:sprf = CMP_LESSssp %0, %1, 2, 0, undef %90, $sprf_true, 0
+    JMPR %bb.3, %90, 0
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 0, 2, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %0, %bb.1, %5, %bb.2
+    %4:srf = PHI %2, %bb.1, %6, %bb.2
+    %5:srf = SUBssp %3, %1, 2, 0, undef %5, $sprf_true, 0
+    %6:srf = ADDsip %4, 1, 2, 0, undef %6, $sprf_true, 0
+    %7:sprf = CMP_LESSssp %5, %1, 2, 0, undef %7, $sprf_true, 0
+    JMPR %bb.2, %7, 1
+
+  bb.3.exit:
+    %8:srf = PHI %0, %bb.0, %6, %bb.2
+    $s0 = COPY %8
+    HALTs implicit $s0
+...
+---
+name:            count_down_untested
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 0, 2, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %0, %bb.1, %5, %bb.2
+    %4:srf = PHI %2, %bb.1, %6, %bb.2
+    %5:srf = SUBssp %3, %1, 2, 0, undef %5, $sprf_true, 0
+    %6:srf = ADDsip %4, 1, 2, 0, undef %6, $sprf_true, 0
+    %7:sprf = CMP_GEQssp %5, %1, 2, 0, undef %7, $sprf_true, 0
+    JMPR %bb.2, %7, 0
+
+  bb.3.exit:
+    $s0 = COPY %6
+    HALTs implicit $s0
+...
+---
+name:            invariant_in_compare
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1, %bb.3
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+    %90:sprf = CMP_LESSsip %0, 1, 2, 0, undef %90, $sprf_true, 0
+    JMPR %bb.3, %90, 0
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 1, 2, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %2, %bb.1, %5, %bb.2
+    %4:srf = PHI %0, %bb.1, %6, %bb.2
+    %6:srf = XORssp %4, %3, 2, 0, undef %6, $sprf_true, 0
+    %5:srf = ADDsip %3, 1, 2, 0, undef %5, $sprf_true, 0
+    %7:srf = ADDssp %1, %5, 2, 0, undef %7, $sprf_true, 0
+    %8:sprf = CMP_EQsip %7, 0, 2, 0, undef %8, $sprf_true, 0
+    JMPR %bb.2, %8, 1
+
+  bb.3.exit:
+    %9:srf = PHI %0, %bb.0, %6, %bb.2
+    $s0 = COPY %9
+    HALTs implicit $s0
+...
+---
+name:            copied_counter
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1, %bb.3
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+    %90:sprf = CMP_LESSsip %1, 1, 2, 0, undef %90, $sprf_true, 0
+    JMPR %bb.3, %90, 0
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 0, 2, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %2, %bb.1, %6, %bb.2
+    %4:srf = PHI %0, %bb.1, %7, %bb.2
+    %5:srf = COPY %3
+    %6:srf = ADDsip %5, 8, 2, 0, undef %6, $sprf_true, 0
+    %8:sprf = CMP_LESSssp %6, %1, 2, 0, undef %8, $sprf_true, 0
+    %7:srf = XORssp %4, %5, 2, 0, undef %7, $sprf_true, 0
+    JMPR %bb.2, %8, 0
+
+  bb.3.exit:
+    %9:srf = PHI %0, %bb.0, %7, %bb.2
+    $s0 = COPY %9
+    HALTs implicit $s0
+...
+---
+name:            disjoint_or
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 0, 2, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %2, %bb.1, %6, %bb.2
+    %4:srf = PHI %0, %bb.1, %7, %bb.2
+    %7:srf = XORssp %4, %3, 2, 0, undef %7, $sprf_true, 0
+    %5:srf = disjoint ORsip %3, 3, 2, 0, undef %5, $sprf_true, 0
+    %6:srf = ADDsip %3, 4, 2, 0, undef %6, $sprf_true, 0
+    %8:sprf = CMP_LESSsip %5, 100, 2, 0, undef %8, $sprf_true, 0
+    JMPR %bb.2, %8, 0
+
+  bb.3.exit:
+    $s0 = COPY %7
+    HALTs implicit $s0
+...
+---
+name:            old_value_in_compare
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    successors: %bb.1, %bb.3
+    liveins: $s0, $s1
+
+    %0:srf = COPY $s0
+    %1:srf = COPY $s1
+    %90:sprf = CMP_LESSsip %1, 0, 2, 0, undef %90, $sprf_true, 0
+    JMPR %bb.3, %90, 0
+
+  bb.1.ph:
+    successors: %bb.2
+
+    %2:srf = MOVsip 0, 2, 0, undef %2, $sprf_true, 0
+
+  bb.2.loop:
+    successors: %bb.2, %bb.3
+
+    %3:srf = PHI %2, %bb.1, %6, %bb.2
+    %4:srf = PHI %0, %bb.1, %7, %bb.2
+    %7:srf = XORssp %4, %3, 2, 0, undef %7, $sprf_true, 0
+    %6:srf = ADDsip %3, 1, 2, 0, undef %6, $sprf_true, 0
+    %8:sprf = CMP_EQssp %3, %1, 2, 0, undef %8, $sprf_true, 0
+    JMPR %bb.2, %8, 1
+
+  bb.3.exit:
+    %9:srf = PHI %0, %bb.0, %7, %bb.2
+    $s0 = COPY %9
+    HALTs implicit $s0
+...
