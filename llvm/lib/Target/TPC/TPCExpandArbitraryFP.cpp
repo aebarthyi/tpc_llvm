@@ -44,6 +44,9 @@ enum class Format { E2M1FN, E4M3FN, E8M0FNU };
 // The most elements of 8 bits in a vector.
 constexpr unsigned VecLen = 256;
 
+// The order in which a call's arguments are evaluated differs between the
+// compilers that build this one, so of the arguments of one call at most one
+// may create instructions: the code would depend on that compiler otherwise.
 class Expander {
   IRBuilder<> B;
   Type *const I8, *const I32;
@@ -174,8 +177,9 @@ Value *Expander::unpack(Value *Bytes, unsigned Half) {
   Value *Control = B.CreateOr(B.CreateOr(Element, Group), splat8(0x80));
   Value *X = shuffle(moveDualGroups(Bytes, Half ? 0xFA : 0x50), Control,
                      PoisonValue::get(V256I8));
-  return selectU8(Intrinsic::tpc_sel_eq, B.CreateAnd(Lane, splat8(1)), 0, X,
-                  B.CreateLShr(X, 4));
+  Value *Odd = B.CreateAnd(Lane, splat8(1));
+  Value *High = B.CreateLShr(X, 4);
+  return selectU8(Intrinsic::tpc_sel_eq, Odd, 0, X, High);
 }
 
 // Two vectors of codes 0 .. 15, one to a byte, packed.
@@ -193,19 +197,22 @@ Value *Expander::pack(Value *Lo, Value *Hi) {
 Value *Expander::order32(Value *X) {
   Value *P = laneIds();
   Value *D = B.CreateLShr(P, 6);
-  Value *Index = B.CreateOr(
-      B.CreateAdd(B.CreateShl(B.CreateAnd(D, splat8(1)), 4),
-                  B.CreateLShr(B.CreateAnd(P, splat8(63)), 2)),
-      B.CreateShl(B.CreateLShr(D, 1), 5));
+  Value *Half = B.CreateShl(B.CreateAnd(D, splat8(1)), 4);
+  Value *Element = B.CreateLShr(B.CreateAnd(P, splat8(63)), 2);
+  Value *InGroup = B.CreateAdd(Half, Element);
+  Value *Group = B.CreateShl(B.CreateLShr(D, 1), 5);
+  Value *Index = B.CreateOr(InGroup, Group);
   Value *Rot = B.CreateAnd(B.CreateSub(B.CreateAnd(P, splat8(3)), D),
                            splat8(3));
   Value *Write = B.CreateOr(Index, splat8(0x80));
   Value *R = Constant::getNullValue(V256I8);
   // Dual group i takes dual group i + Q.
   constexpr unsigned Ctrl[] = {0xE4, 0x39, 0x4E, 0x93};
-  for (unsigned Q = 0; Q < 4; ++Q)
-    R = shuffle(Q ? moveDualGroups(X, Ctrl[Q]) : X,
-                selectU8(Intrinsic::tpc_sel_eq, Rot, Q, Write, Index), R);
+  for (unsigned Q = 0; Q < 4; ++Q) {
+    Value *Moved = Q ? moveDualGroups(X, Ctrl[Q]) : X;
+    Value *Control = selectU8(Intrinsic::tpc_sel_eq, Rot, Q, Write, Index);
+    R = shuffle(Moved, Control, R);
+  }
   return R;
 }
 
@@ -213,15 +220,17 @@ Value *Expander::order32(Value *X) {
 Value *Expander::order16(Value *X) {
   Value *P = laneIds();
   Value *Odd = B.CreateAnd(P, splat8(1));
-  Value *Index =
-      B.CreateOr(B.CreateLShr(B.CreateAnd(P, splat8(63)), 1),
-                 B.CreateShl(B.CreateAnd(B.CreateLShr(P, 6), splat8(1)), 5));
+  Value *Element = B.CreateLShr(B.CreateAnd(P, splat8(63)), 1);
+  Value *Group = B.CreateShl(B.CreateAnd(B.CreateLShr(P, 6), splat8(1)), 5);
+  Value *Index = B.CreateOr(Element, Group);
   Value *Write = B.CreateOr(Index, splat8(0x80));
-  Value *R = shuffle(moveDualGroups(X, 0x50),
-                     selectU8(Intrinsic::tpc_sel_eq, Odd, 0, Write, Index),
-                     Constant::getNullValue(V256I8));
-  return shuffle(moveDualGroups(X, 0xFA),
-                 selectU8(Intrinsic::tpc_sel_eq, Odd, 1, Write, Index), R);
+  Value *R = Constant::getNullValue(V256I8);
+  for (unsigned Q = 0; Q < 2; ++Q) {
+    Value *Moved = moveDualGroups(X, Q ? 0xFA : 0x50);
+    Value *Control = selectU8(Intrinsic::tpc_sel_eq, Odd, Q, Write, Index);
+    R = shuffle(Moved, Control, R);
+  }
+  return R;
 }
 
 // 256 codes of 8 bits to 256 floats.
@@ -323,10 +332,11 @@ Value *Expander::encode(Value *X, Format F, bool FromF32) {
               /*Linear=*/true, TPCII::SW_CLIP_FP),
       V256I8);
   Value *M = B.CreateAnd(Direct, splat8(0x7F));
-  Value *Up = selectU8(Intrinsic::tpc_sel_eq,
-                       B.CreateAnd(Halved, splat8(0x7F)), 0x77,
-                       B.CreateAdd(Halved, splat8(7)),
-                       B.CreateAdd(Halved, splat8(8)));
+  Value *HalvedM = B.CreateAnd(Halved, splat8(0x7F));
+  Value *Largest = B.CreateAdd(Halved, splat8(7));
+  Value *Raised = B.CreateAdd(Halved, splat8(8));
+  Value *Up =
+      selectU8(Intrinsic::tpc_sel_eq, HalvedM, 0x77, Largest, Raised);
   Value *R = selectU8(Intrinsic::tpc_sel_geq, M, 0x70, Up, Direct);
   return selectU8(Intrinsic::tpc_sel_eq, M, 0x7F, Direct, R);
 }
@@ -364,8 +374,9 @@ Value *Expander::decodeScalar(Value *Code, Format F, bool ToF32) {
   Value *C = B.CreateZExt(Code, I32);
   Value *Bits;
   if (F == Format::E8M0FNU) {
-    Bits = B.CreateSelect(B.CreateICmpEQ(C, B.getInt32(0)),
-                          B.getInt32(0x00400000), B.CreateShl(C, 23));
+    Value *IsZero = B.CreateICmpEQ(C, B.getInt32(0));
+    Value *Power = B.CreateShl(C, 23);
+    Bits = B.CreateSelect(IsZero, B.getInt32(0x00400000), Power);
     Bits = B.CreateSelect(B.CreateICmpEQ(C, B.getInt32(255)),
                           B.getInt32(0x7FFFFFFF), Bits);
   } else {
